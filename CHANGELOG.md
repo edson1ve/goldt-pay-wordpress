@@ -1,5 +1,8 @@
 # Registro de cambios — GOLDT Pay para WordPress
 
+## v1.8.2 — 2026-11-27
+- Arreglo del bucle de redirecciones al activar el autenticador: los endpoints propios se registran también en la lista de WooCommerce (`woocommerce_get_query_vars`) y la puerta de acceso los detecta por las variables de la petición; al cambiar la versión del plugin, las reglas de URL se regeneran una sola vez (antes, actualizar copiando archivos dejaba la página del autenticador redirigiendo sobre sí misma).
+
 ## v1.8.0 — 2026-11-27
 - Modelo de acceso de la plataforma: registro e ingreso con Google (OAuth nativo; por defecto solo @gmail.com; el registro clásico queda sustituido cuando Google está configurado) y autenticador TOTP como requisito previo de uso para clientes, administradores y gestores (sin autenticador, el administrador no puede aplicar cambios críticos). El pago deja de pedir pasos extra: cumplido el acceso, pagar es directo (anti-phishing por simplicidad). Vías de pago separadas en la página del pedido — MetaMask / QR EIP-681 / WalletConnect / manual — cada una completa y sin mezclarse. Aclarado el Project ID de WalletConnect: es de Reown (relay), no de Google. Baterías: v1.8 9/9 y regresión v1.7 9/9.
 

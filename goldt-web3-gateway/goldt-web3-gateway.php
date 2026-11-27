@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Pasarela Web3 GOLDT (piloto testnet)
  * Description: Pasarela de pago WooCommerce abierta, en BSC Testnet: tokens ISO_f mapeados del ecosistema Y tokens libres que cualquier tienda declara por contrato para recibir en su propia billetera (nadie está obligado a adoptar GOLDT/GOLDVE). REGLA DEL CONSTRUCTOR: las conversiones ISO_f se cotizan SOLO en el canal de precios NO VOLÁTIL del Oráculo (matriz fija por ventana UTC de 24 h, cálculo en el Oráculo), nunca en el mercado en vivo; los tokens libres convierten a la tasa en USD que la tienda declara y que se muestra al cliente antes de pagar. Cada producto elige su moneda base (sin moneda por defecto); cada token ISO_f vale 1:1 con su unidad ISO. Verificación de pagos en cadena por RPC. Solo lectura onchain: nunca custodia claves ni firma. CADENA BASE: BSC — se estudia, desarrolla, prueba y despliega para BSC, con compatibilidad EVM/Ethereum a nivel de código; el proyecto NO se diseña para Ethereum por sus costes de gas y la base no es multichain.
- * Version: 1.8.0
+ * Version: 1.8.2
  * Author: Ecosistema GOLDVE
  */
 if (!defined('ABSPATH')) exit;
@@ -533,6 +533,17 @@ function g3_2fa_activate($uid, $code) {
     return true;
 }
 add_action('init', function () { add_rewrite_endpoint('goldt-2fa', EP_ROOT | EP_PAGES); });
+// Al cambiar la versión del plugin, regenerar las reglas de URL una sola vez:
+// sin esto, los endpoints nuevos (goldt-2fa, goldt-wallet) quedan sin regla
+// cuando el plugin se actualiza copiando archivos, y la puerta de acceso
+// entra en bucle de redirecciones contra una URL que aún no resuelve.
+add_action('init', function () {
+    if (get_option('g3_plugin_version') !== '1.8.2') { flush_rewrite_rules(false); update_option('g3_plugin_version', '1.8.2'); }
+}, 20);
+// Registrar los endpoints también en la lista propia de WooCommerce: sin
+// esto, is_wc_endpoint_url() no los reconoce (WC usa su lista, no la de WP)
+// y la puerta de acceso redirigía la propia página del autenticador en bucle.
+add_filter('woocommerce_get_query_vars', function ($vars) { $vars['goldt-2fa'] = 'goldt-2fa'; $vars['goldt-wallet'] = 'goldt-wallet'; return $vars; });
 add_filter('woocommerce_account_menu_items', function ($items) {
     $items['goldt-2fa'] = 'Seguridad 2FA (GOLDT Pay)';
     return $items;
@@ -733,7 +744,10 @@ add_action('template_redirect', function () {
     if (!g3_access_policy_on()) return;
     $uid = get_current_user_id();
     if (g3_2fa_active($uid)) return;
-    if (function_exists('is_wc_endpoint_url') && (is_wc_endpoint_url('goldt-2fa') || is_wc_endpoint_url('customer-logout'))) return;
+    global $wp;
+    $en2fa = isset($wp->query_vars['goldt-2fa']) || (function_exists('is_wc_endpoint_url') && is_wc_endpoint_url('goldt-2fa'));
+    $enSalir = isset($wp->query_vars['customer-logout']) || (function_exists('is_wc_endpoint_url') && is_wc_endpoint_url('customer-logout'));
+    if ($en2fa || $enSalir) return;
     if (function_exists('wc_add_notice')) wc_add_notice('Un paso de seguridad antes de usar la tienda: activa tu autenticador en el móvil. Es el control de acceso de la plataforma; después de esto, comprar y pagar es directo.', 'notice');
     wp_safe_redirect(wc_get_account_endpoint_url('goldt-2fa'));
     exit;
@@ -1011,7 +1025,7 @@ function g3_render_instructions($order) {
     $gwTmp = new WC_Gateway_Goldt_Web3();
     $wcId = trim((string) $gwTmp->get_option('wc_project_id'));
     if ($wcId) wp_enqueue_script('g3-wc', plugins_url('assets/wc-provider.js', __FILE__), [], '2.21.1', true);
-    wp_enqueue_script('g3-pay', plugins_url('assets/pay.js', __FILE__), ['ethers', 'g3-qrcode'], '1.8.0', true);
+    wp_enqueue_script('g3-pay', plugins_url('assets/pay.js', __FILE__), ['ethers', 'g3-qrcode'], '1.8.2', true);
     wp_localize_script('g3-pay', 'G3PAY', [
         'ajax' => admin_url('admin-ajax.php'),
         'nonce' => wp_create_nonce('g3_verify'),
