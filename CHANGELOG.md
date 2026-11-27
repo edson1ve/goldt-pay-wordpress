@@ -1,5 +1,9 @@
 # Registro de cambios — GOLDT Pay para WordPress
 
+## Sin publicar — Licencia y créditos (orden de Edson, 2026-11-27)
+- La licencia del proyecto pasa de MIT a **GPLv3 o posterior** a partir de la próxima versión: el copyleft obliga a que todo derivado conserve la autoría y siga abierto, para posicionar el proyecto y el nombre de su autor. Las versiones ya publicadas (hasta v1.8.3) conservan su licencia MIT.
+- Bloque de créditos de la casa en la cabecera del plugin y en el README: autor Edson Manuel Solorzano Belisario, donaciones en https://paypal.me/Edson1usd y billetera de desarrollador verificada con BABT (BNB Chain) 0x1C59F50EF273f4C940Fd184097C19aDE92433F49.
+
 ## v1.8.3 — 2026-11-27
 - Seguridad (hallazgo VULN-1 de la campaña de pruebas del Asesor, confirmado en vivo): los códigos TOTP ahora son de UN SOLO USO también en la verificación — antes, un mismo código válido podía reutilizarse durante toda su ventana (±30 s) para varios cambios críticos; la verificación registra el último paso temporal aceptado por usuario y rechaza cualquier código de ese paso o anteriores. Los códigos de respaldo ya eran de un solo uso. Sin cambios en el enrolamiento ni en el pago (que sigue sin pedir pasos extra).
 

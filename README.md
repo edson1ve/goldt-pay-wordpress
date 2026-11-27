@@ -46,6 +46,12 @@ Piloto sobre **BSC Testnet** (chainId 97): los tokens de prueba no tienen valor 
 4. El estado «pagado» lo decide únicamente la verificación en cadena en el servidor.
 5. Cadena base BSC: ningún derivado se presentará como «multichain» ni como diseñado para Ethereum; la compatibilidad EVM es un hecho técnico, no la línea de diseño (gas).
 
+## Créditos y donaciones
+
+Desarrollado por **Edson Manuel Solorzano Belisario** · CriptoInversiones (Ecosistema GOLDVE)
+Donaciones: https://paypal.me/Edson1usd
+Billetera de desarrollador verificada (BABT · BNB Chain): 0x1C59F50EF273f4C940Fd184097C19aDE92433F49
+
 ## Licencia
 
-Código bajo licencia MIT (ver [LICENSE](LICENSE)). La declaración de riesgo y las reglas del constructor ([NOTICE](NOTICE)) acompañan siempre al paquete.
+Código bajo licencia **GPLv3 o posterior** (ver [LICENSE](LICENSE)): todo derivado debe conservar la autoría, declarar los cambios y seguir abierto bajo la misma licencia. (Las versiones publicadas hasta la v1.8.3 se distribuyeron bajo MIT; esa licencia sigue válida para esas versiones.) La declaración de riesgo y las reglas del constructor ([NOTICE](NOTICE)) acompañan siempre al paquete.
