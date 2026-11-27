@@ -1,8 +1,8 @@
 <?php
 /**
  * Plugin Name: Pasarela Web3 GOLDT (piloto testnet)
- * Description: Pasarela de pago WooCommerce para tokens ISO_f mapeados del ecosistema, en BSC Testnet. REGLA DEL CONSTRUCTOR: la cotización se pide al canal de precios NO VOLÁTIL del Oráculo (matriz fija por ventana UTC de 24 h, cálculo en el Oráculo) y por diseño NUNCA al mercado en vivo. Cada producto elige su moneda base (sin moneda por defecto) y cada token ISO_f vale 1:1 con su unidad ISO. Verificación de pagos en cadena por RPC. Solo lectura onchain: nunca custodia claves ni firma.
- * Version: 1.4.1
+ * Description: Pasarela de pago WooCommerce abierta, en BSC Testnet: tokens ISO_f mapeados del ecosistema Y tokens libres que cualquier tienda declara por contrato para recibir en su propia billetera (nadie está obligado a adoptar GOLDT/GOLDVE). REGLA DEL CONSTRUCTOR: las conversiones ISO_f se cotizan SOLO en el canal de precios NO VOLÁTIL del Oráculo (matriz fija por ventana UTC de 24 h, cálculo en el Oráculo), nunca en el mercado en vivo; los tokens libres convierten a la tasa en USD que la tienda declara y que se muestra al cliente antes de pagar. Cada producto elige su moneda base (sin moneda por defecto); cada token ISO_f vale 1:1 con su unidad ISO. Verificación de pagos en cadena por RPC. Solo lectura onchain: nunca custodia claves ni firma. CADENA BASE: BSC — se estudia, desarrolla, prueba y despliega para BSC, con compatibilidad EVM/Ethereum a nivel de código; el proyecto NO se diseña para Ethereum por sus costes de gas y la base no es multichain.
+ * Version: 1.7.0
  * Author: Ecosistema GOLDVE
  */
 if (!defined('ABSPATH')) exit;
@@ -98,6 +98,68 @@ function g3_fixed_quote($gateway, $fromIso, $toIso, $amount) {
     set_transient($key, $j, 300);
     return $j;
 }
+function g3_eth_call($to, $data) {
+    $r = g3_rpc('eth_call', [['to' => $to, 'data' => $data], 'latest']);
+    return is_string($r) ? $r : null;
+}
+function g3_contract_exists($address) {
+    $c = g3_rpc('eth_getCode', [$address, 'latest']);
+    return is_string($c) && strlen($c) > 2;
+}
+/** Símbolo y decimales leídos del propio contrato en la cadena (caché de un día). */
+function g3_token_chain_meta($address) {
+    $key = 'g3_tokmeta_' . strtolower($address);
+    $hit = get_transient($key);
+    if (is_array($hit)) return $hit;
+    $meta = ['symbol' => '', 'decimals' => 18];
+    $d = g3_eth_call($address, '0x313ce567');
+    if ($d && strlen($d) >= 66) $meta['decimals'] = intval(hexdec(substr($d, -64)));
+    $s = g3_eth_call($address, '0x95d89b41');
+    if ($s && strlen($s) >= 130) {
+        $len = intval(hexdec(substr($s, 66, 64)));
+        if ($len > 0 && $len <= 64) {
+            $raw = hex2bin(substr($s, 130, $len * 2));
+            if ($raw !== false) $meta['symbol'] = trim($raw);
+        }
+    }
+    if ($meta['symbol']) set_transient($key, $meta, DAY_IN_SECONDS);
+    return $meta;
+}
+/**
+ * TOKENS LIBRES (v1.7, orden de Edson): cualquier token de la cadena que la
+ * tienda declare por contrato para recibir en SU billetera destino, a la tasa
+ * en USD que la tienda declara y que se muestra al cliente antes de pagar.
+ * La herramienta es abierta: no obliga a nadie a adoptar GOLDT/GOLDVE.
+ * Formato del ajuste (JSON): [{"address":"0x…","manual_price_usd":1.0}]
+ * (symbol/decimals opcionales: si faltan, se leen del contrato en cadena).
+ */
+function g3_free_tokens($gateway) {
+    $raw = $gateway ? (string) ($gateway->get_option('free_tokens') ?: '') : '';
+    $list = json_decode($raw, true);
+    if (!is_array($list)) return [];
+    $out = [];
+    foreach ($list as $t) {
+        if (!is_array($t)) continue;
+        $addr = (string) ($t['address'] ?? '');
+        if (!preg_match('/^0x[0-9a-fA-F]{40}$/', $addr)) continue;
+        $price = floatval($t['manual_price_usd'] ?? 0);
+        if ($price <= 0) continue;
+        $symbol = (string) ($t['symbol'] ?? '');
+        $decimals = isset($t['decimals']) ? intval($t['decimals']) : null;
+        if (!$symbol || $decimals === null) {
+            $cm = g3_token_chain_meta($addr);
+            if (!$symbol) $symbol = $cm['symbol'];
+            if ($decimals === null) $decimals = $cm['decimals'];
+        }
+        if (!$symbol) continue;
+        $out[] = ['kind' => 'free', 'address' => $addr, 'symbol' => $symbol, 'decimals' => $decimals, 'price_usd' => $price];
+    }
+    return $out;
+}
+function g3_free_token_by_address($gateway, $address) {
+    foreach (g3_free_tokens($gateway) as $t) if (strcasecmp($t['address'], (string) $address) === 0) return $t;
+    return null;
+}
 /**
  * Monedas de pago aceptadas: las elige el comerciante (campo vacío por defecto,
  * sin moneda obligatoria). Solo se admiten códigos del registro ISO_f mapeado;
@@ -116,31 +178,86 @@ function g3_accepted_tokens($gateway) {
     return $out;
 }
 /**
- * Cotiza un pedido completo contra el canal fijo: agrupa los importes por la
- * moneda base que cada producto eligió (metadato _g3_base_iso; vacío = sin
- * moneda, y un producto sin moneda base NO se puede cotizar) y pide al Oráculo
- * la conversión de cada grupo a la moneda de pago elegida. Los tokens ISO_f
- * valen 1:1 con su unidad: el monto a pagar es el importe convertido a esa unidad.
+ * Cotiza un pedido completo: agrupa los importes por la moneda base que cada
+ * producto eligió (metadato _g3_base_iso; vacío = sin moneda, y un producto
+ * sin moneda base NO se puede cotizar). La base puede ser un ISO_f mapeado
+ * (valor «USD») o un token libre declarado (valor «FREE:0x…»).
+ * $payTarget: código ISO («USD») o descriptor de token libre (g3_free_tokens).
+ * Reglas de conversión (cada tramo guarda su fuente en el pedido):
+ *  - ISO_f → ISO_f: SOLO canal fijo no volátil del Oráculo (como siempre).
+ *  - Mismo token libre como base y como pago: directo 1:1, sin conversión.
+ *  - Con tokens libres de por medio: pivote por USD — el tramo ISO_f usa el
+ *    canal fijo hasta/desde USD y el tramo libre usa la tasa declarada por
+ *    la tienda (manual_price_usd), mostrada al cliente antes de pagar.
  * Devuelve [monto, cotizaciones] o [null, mensaje_de_error].
  */
-function g3_quote_order($gateway, $order, $payIso) {
-    $bases = [];
+function g3_quote_order($gateway, $order, $payTarget) {
+    $freeTarget = is_array($payTarget) ? $payTarget : null;
+    $payIso = $freeTarget ? null : strtoupper((string) $payTarget);
+    $groups = [];
     foreach ($order->get_items() as $item) {
-        $base = strtoupper((string) get_post_meta($item->get_product_id(), '_g3_base_iso', true));
-        if (!$base) return [null, 'El producto «' . $item->get_name() . '» no tiene moneda base elegida: el comerciante debe fijarla en la ficha del producto (sin moneda no hay cotización).'];
-        if (!isset(g3_registry()[$base])) return [null, 'La moneda base «' . $base . '» del producto «' . $item->get_name() . '» no es un ISO_f mapeado.'];
-        $bases[$base] = ($bases[$base] ?? 0) + floatval($item->get_total());
+        $rawBase = (string) get_post_meta($item->get_product_id(), '_g3_base_iso', true);
+        if (!$rawBase) return [null, 'El producto «' . $item->get_name() . '» no tiene moneda base elegida: el comerciante debe fijarla en la ficha del producto (sin moneda no hay cotización).'];
+        if (stripos($rawBase, 'FREE:') === 0) {
+            $ft = g3_free_token_by_address($gateway, substr($rawBase, 5));
+            if (!$ft) return [null, 'El token libre base del producto «' . $item->get_name() . '» ya no está declarado en los ajustes de la pasarela.'];
+            $key = 'FREE:' . strtolower($ft['address']);
+            if (!isset($groups[$key])) $groups[$key] = ['kind' => 'free', 'token' => $ft, 'amount' => 0.0];
+            $groups[$key]['amount'] += floatval($item->get_total());
+        } else {
+            $base = strtoupper($rawBase);
+            if (!isset(g3_registry()[$base])) return [null, 'La moneda base «' . $base . '» del producto «' . $item->get_name() . '» no es un ISO_f mapeado.'];
+            $key = 'ISO:' . $base;
+            if (!isset($groups[$key])) $groups[$key] = ['kind' => 'isof', 'iso' => $base, 'amount' => 0.0];
+            $groups[$key]['amount'] += floatval($item->get_total());
+        }
     }
-    if (!$bases) return [null, 'El pedido no tiene importes que cotizar.'];
-    $total = 0.0; $quotes = [];
-    foreach ($bases as $base => $sub) {
-        if ($sub <= 0) continue;
-        $q = g3_fixed_quote($gateway, $base, $payIso, $sub);
-        if (!$q) return [null, 'El canal fijo del Oráculo no pudo cotizar ' . $base . ' → ' . $payIso . '_f (sin tasa en la matriz de la ventana o canal no disponible). No se usa mercado en vivo: inténtalo más tarde.'];
-        $total += floatval($q['amount_to']);
-        $quotes[] = $q;
+    if (!$groups) return [null, 'El pedido no tiene importes que cotizar.'];
+    // Mismo token libre como base y como pago: directo, sin conversión.
+    if ($freeTarget && count($groups) === 1 && isset($groups['FREE:' . strtolower($freeTarget['address'])])) {
+        $amt = $groups['FREE:' . strtolower($freeTarget['address'])]['amount'];
+        if ($amt <= 0) return [null, 'El pedido no tiene importes que cotizar.'];
+        return [$amt, [['from' => $freeTarget['symbol'], 'to' => $freeTarget['symbol'], 'amount_from' => $amt, 'amount_to' => $amt, 'channel' => 'DIRECTO_1_1', 'to_label' => $freeTarget['symbol']]]];
     }
-    return [$total, $quotes];
+    // ISO_f → ISO_f: canal fijo directo, comportamiento histórico intacto.
+    $allIso = true;
+    foreach ($groups as $g) if ($g['kind'] !== 'isof') $allIso = false;
+    if (!$freeTarget && $allIso) {
+        $total = 0.0; $quotes = [];
+        foreach ($groups as $g) {
+            if ($g['amount'] <= 0) continue;
+            $q = g3_fixed_quote($gateway, $g['iso'], $payIso, $g['amount']);
+            if (!$q) return [null, 'El canal fijo del Oráculo no pudo cotizar ' . $g['iso'] . ' → ' . $payIso . '_f (sin tasa en la matriz de la ventana o canal no disponible). No se usa mercado en vivo: inténtalo más tarde.'];
+            $total += floatval($q['amount_to']);
+            $quotes[] = $q;
+        }
+        return [$total, $quotes];
+    }
+    // Pivote por USD cuando hay tokens libres de por medio.
+    $totalUsd = 0.0; $legs = [];
+    foreach ($groups as $g) {
+        if ($g['amount'] <= 0) continue;
+        if ($g['kind'] === 'isof') {
+            $q = g3_fixed_quote($gateway, $g['iso'], 'USD', $g['amount']);
+            if (!$q) return [null, 'El canal fijo del Oráculo no pudo cotizar ' . $g['iso'] . ' → USD (sin tasa en la matriz de la ventana o canal no disponible). No se usa mercado en vivo: inténtalo más tarde.'];
+            $q['to_label'] = 'USD';
+            $legs[] = $q;
+            $totalUsd += floatval($q['amount_to']);
+        } else {
+            $usd = $g['amount'] * floatval($g['token']['price_usd']);
+            $legs[] = ['from' => $g['token']['symbol'], 'to' => 'USD', 'amount_from' => $g['amount'], 'amount_to' => $usd, 'channel' => 'TASA_DECLARADA_TIENDA', 'to_label' => 'USD'];
+            $totalUsd += $usd;
+        }
+    }
+    if (!$freeTarget) {
+        $q = g3_fixed_quote($gateway, 'USD', $payIso, $totalUsd);
+        if (!$q) return [null, 'El canal fijo del Oráculo no pudo cotizar USD → ' . $payIso . '_f. No se usa mercado en vivo: inténtalo más tarde.'];
+        $legs[] = $q;
+        return [floatval($q['amount_to']), $legs];
+    }
+    $amt = $totalUsd / floatval($freeTarget['price_usd']);
+    $legs[] = ['from' => 'USD', 'to' => $freeTarget['symbol'], 'amount_from' => $totalUsd, 'amount_to' => $amt, 'channel' => 'TASA_DECLARADA_TIENDA', 'to_label' => $freeTarget['symbol']];
+    return [$amt, $legs];
 }
 
 /**
@@ -220,8 +337,10 @@ add_action('plugins_loaded', function () {
                 'tolerance' => ['title' => 'Tolerancia de monto (%)', 'type' => 'text', 'default' => '0.5'],
                 'accepted_isos' => ['title' => 'Monedas de pago aceptadas (ISO)', 'type' => 'textarea', 'description' => 'Códigos ISO en JSON que eliges aceptar, p. ej. ["USD","EUR","VES"]. Solo se admiten los ISO_f mapeados del ecosistema; cualquier otro código se descarta. Vacío = ninguna moneda habilitada: no hay moneda por defecto ni obligatoria, la elección es del comerciante.', 'default' => ''],
                 'fixed_api' => ['title' => 'Canal fijo del Oráculo (URL)', 'type' => 'text', 'default' => 'https://oraculo.criptoinversiones.net/api/fixed_rates.php', 'description' => 'Endpoint del canal de precios NO VOLÁTIL (matriz fija por ventana UTC de 24 h). La pasarela cotiza solo contra este canal; nunca contra el mercado en vivo.'],
+                'free_tokens' => ['title' => 'Tokens libres aceptados (JSON)', 'type' => 'textarea', 'default' => '', 'description' => 'Tokens CUALESQUIERA de la cadena que tu tienda acepta y recibe en tu billetera recaudadora, sin obligación de usar el ecosistema GOLDT/GOLDVE. Formato: [{"address":"0x…","manual_price_usd":1.0}] — la tasa en USD la declaras TÚ y se muestra al cliente antes de pagar; symbol y decimals son opcionales (se leen del contrato). Al guardar se verifica que cada contrato exista en la cadena. Vacío = ninguno.'],
                 'require_2fa' => ['title' => 'Exigir autenticador (2FA)', 'type' => 'checkbox', 'label' => 'Exigir cuenta con sesión iniciada y autenticador activo para pagar con tokens', 'default' => 'yes', 'description' => 'Política por defecto de la casa: el autenticador protege la cuenta (no firma transacciones; firmar es de la billetera).'],
                 'admin_totp' => ['title' => 'Tu código 2FA (solo cambios críticos)', 'type' => 'text', 'default' => '', 'description' => 'Si tu cuenta de administrador tiene el autenticador activo, los cambios de billetera recaudadora, monedas aceptadas o canal fijo exigen tu código de 6 dígitos (o uno de respaldo). El código no se guarda.'],
+                'wc_project_id' => ['title' => 'WalletConnect Project ID', 'type' => 'text', 'default' => '', 'description' => 'Opcional (Fase B): Project ID de WalletConnect/Reown (gratuito en cloud.reown.com). Con él, el cliente escanea un QR, firma en su teléfono y el hash vuelve solo. Vacío = WalletConnect desactivado; quedan MetaMask, el QR EIP-681 y el pago manual. Ojo: WalletConnect usa el relay de un tercero.'],
             ];
         }
         public function process_admin_options() {
@@ -231,9 +350,17 @@ add_action('plugins_loaded', function () {
             $reg = g3_registry();
             $bad = [];
             foreach ($list as $c) if (!isset($reg[strtoupper((string) $c)])) $bad[] = $c;
+            // Tokens libres: se verifica en cadena que cada contrato exista y que la tasa sea válida.
+            $postedFree = isset($_POST['woocommerce_goldt_web3_free_tokens']) ? (string) wp_unslash($_POST['woocommerce_goldt_web3_free_tokens']) : '';
+            $freeList = json_decode($postedFree, true);
+            $badFree = [];
+            if (is_array($freeList)) foreach ($freeList as $t) {
+                $a = is_array($t) ? (string) ($t['address'] ?? '') : '';
+                if (!preg_match('/^0x[0-9a-fA-F]{40}$/', $a) || floatval($t['manual_price_usd'] ?? 0) <= 0 || !g3_contract_exists($a)) $badFree[] = $a ?: '(entrada inválida)';
+            } elseif (trim($postedFree) !== '') $badFree[] = '(JSON no válido)';
             // Step-up 2FA: cambios críticos con el autenticador del propio administrador.
             $uid = get_current_user_id();
-            $criticos = ['collector', 'accepted_isos', 'fixed_api'];
+            $criticos = ['collector', 'accepted_isos', 'fixed_api', 'free_tokens'];
             $cambiaCritico = false;
             foreach ($criticos as $k) {
                 $nuevo = isset($_POST['woocommerce_goldt_web3_' . $k]) ? (string) wp_unslash($_POST['woocommerce_goldt_web3_' . $k]) : null;
@@ -243,32 +370,43 @@ add_action('plugins_loaded', function () {
                 $code = isset($_POST['woocommerce_goldt_web3_admin_totp']) ? sanitize_text_field(wp_unslash($_POST['woocommerce_goldt_web3_admin_totp'])) : '';
                 if (!g3_2fa_check_user_code($uid, $code)) {
                     foreach ($criticos as $k) $_POST['woocommerce_goldt_web3_' . $k] = (string) $this->get_option($k);
-                    if (class_exists('WC_Admin_Settings')) WC_Admin_Settings::add_error('Cambios críticos NO aplicados: falta tu código 2FA válido (billetera recaudadora, monedas aceptadas y canal fijo quedaron como estaban).');
+                    if (class_exists('WC_Admin_Settings')) WC_Admin_Settings::add_error('Cambios críticos NO aplicados: falta tu código 2FA válido (billetera recaudadora, monedas aceptadas, canal fijo y tokens libres quedaron como estaban).');
                 }
             }
             $_POST['woocommerce_goldt_web3_admin_totp'] = ''; // el código jamás se guarda
             parent::process_admin_options();
             if ($bad && class_exists('WC_Admin_Settings')) WC_Admin_Settings::add_error('Códigos descartados por no ser ISO_f mapeados: ' . implode(', ', $bad));
+            if ($badFree && class_exists('WC_Admin_Settings')) WC_Admin_Settings::add_error('Tokens libres no verificados (sin contrato en la cadena, sin tasa válida o JSON inválido): ' . implode(', ', $badFree));
         }
         public function payment_fields() {
             echo '<p>' . esc_html($this->description) . '</p>';
             $tokens = g3_accepted_tokens($this);
-            if (!$tokens) {
+            $free = g3_free_tokens($this);
+            if (!$tokens && !$free) {
                 echo '<p><strong>La tienda aún no habilita monedas de pago:</strong> el comerciante debe elegirlas en los ajustes de esta pasarela. No hay moneda por defecto.</p>';
                 return;
             }
             echo '<label>Moneda de pago <select name="g3_token" style="width:100%">';
             foreach ($tokens as $t) {
-                echo '<option value="' . esc_attr($t['iso']) . '">' . esc_html($t['symbol'] . ' — token ISO_f, 1:1 con su unidad ' . $t['iso']) . '</option>';
+                echo '<option value="ISO:' . esc_attr($t['iso']) . '">' . esc_html($t['symbol'] . ' — token ISO_f, 1:1 con su unidad ' . $t['iso']) . '</option>';
+            }
+            foreach ($free as $t) {
+                echo '<option value="FREE:' . esc_attr($t['address']) . '">' . esc_html($t['symbol'] . ' — token libre (tasa declarada por la tienda: $' . rtrim(rtrim(number_format($t['price_usd'], 8, '.', ''), '0'), '.') . ' por token)') . '</option>';
             }
             echo '</select></label>';
-            echo '<p style="font-size:.85em;opacity:.8">El monto exacto lo calcula el Oráculo al confirmar el pedido, con la matriz del canal fijo no volátil (ventana UTC de 24 h): la tasa no cambia durante el día y no se usa el mercado en vivo.</p>';
+            echo '<p style="font-size:.85em;opacity:.8">El monto exacto se calcula al confirmar el pedido. Los ISO_f cotizan con la matriz del canal fijo no volátil del Oráculo (ventana UTC de 24 h): la tasa no cambia durante el día y no se usa el mercado en vivo. Los tokens libres convierten a la tasa en USD que la tienda declara arriba.</p>';
         }
         public function process_payment($order_id) {
             $order = wc_get_order($order_id);
-            $iso = isset($_POST['g3_token']) ? strtoupper(sanitize_text_field(wp_unslash($_POST['g3_token']))) : '';
-            $token = null;
-            foreach (g3_accepted_tokens($this) as $t) if ($t['iso'] === $iso) $token = $t;
+            $sel = isset($_POST['g3_token']) ? sanitize_text_field(wp_unslash($_POST['g3_token'])) : '';
+            $token = null; $payTarget = null; $payKind = '';
+            if (stripos($sel, 'FREE:') === 0) {
+                $ft = g3_free_token_by_address($this, substr($sel, 5));
+                if ($ft) { $token = $ft; $payTarget = $ft; $payKind = 'free'; }
+            } else {
+                $iso = strtoupper(preg_replace('/^ISO:/i', '', $sel));
+                foreach (g3_accepted_tokens($this) as $t) if ($t['iso'] === $iso) { $token = $t; $payTarget = $t['iso']; $payKind = 'isof'; }
+            }
             if (!$token) {
                 wc_add_notice('Elige una moneda de pago válida entre las aceptadas por la tienda.', 'error');
                 return ['result' => 'failure'];
@@ -283,19 +421,23 @@ add_action('plugins_loaded', function () {
                     return ['result' => 'failure'];
                 }
             }
-            [$amount, $quotes] = g3_quote_order($this, $order, $token['iso']);
+            [$amount, $quotes] = g3_quote_order($this, $order, $payTarget);
             if ($amount === null) {
                 wc_add_notice(is_string($quotes) ? $quotes : 'No se pudo cotizar el pedido.', 'error');
                 return ['result' => 'failure'];
             }
+            $channels = array_values(array_unique(array_filter(array_map(function ($q) { return is_array($q) ? ($q['channel'] ?? '') : ''; }, $quotes))));
+            $windowEnd = '';
+            foreach ($quotes as $q) if (is_array($q) && !empty($q['window_end'])) { $windowEnd = $q['window_end']; break; }
             $order->update_meta_data('_g3_token', $token['symbol']);
-            $order->update_meta_data('_g3_pay_iso', $token['iso']);
+            $order->update_meta_data('_g3_pay_iso', $payKind === 'isof' ? $token['iso'] : '');
+            $order->update_meta_data('_g3_pay_kind', $payKind);
             $order->update_meta_data('_g3_token_address', $token['address']);
             $order->update_meta_data('_g3_decimals', $token['decimals']);
             $order->update_meta_data('_g3_amount', $amount);
-            $order->update_meta_data('_g3_channel', 'FIJO_NO_VOLATIL');
+            $order->update_meta_data('_g3_channel', implode('+', $channels));
             $order->update_meta_data('_g3_quotes', wp_json_encode($quotes));
-            $order->update_meta_data('_g3_window_end', $quotes[0]['window_end'] ?? '');
+            $order->update_meta_data('_g3_window_end', $windowEnd);
             $order->update_meta_data('_g3_collector', $this->get_option('collector'));
             $order->update_meta_data('_g3_quote_expires', time() + intval($this->get_option('ttl_minutes') ?: 10) * 60);
             $order->update_meta_data('_g3_from_block', g3_block_number());
@@ -443,29 +585,254 @@ add_action('woocommerce_account_goldt-2fa_endpoint', function () {
     }
 });
 
+// ════════════════════════════════════════════════════════════════════════
+// Web3 primero + SIWE (Fase E) — Keccak-256 propio (verificado contra los
+// vectores oficiales y contra el topic de Transfer) y recuperación de firmas
+// secp256k1 con GMP (verificada contra vectores generados con ethers).
+// Acceso con billetera: la firma es un mensaje de verificación (sin gas,
+// sin mover fondos) y solo entra si la billetera ya fue vinculada a una
+// cuenta desde dentro de la sesión. Nada de esto custodia claves.
+// ════════════════════════════════════════════════════════════════════════
+function g3_keccak_f1600(&$st) {
+    $RC = [
+        [0x00000001, 0x00000000], [0x00008082, 0x00000000], [0x0000808A, 0x80000000], [0x80008000, 0x80000000],
+        [0x0000808B, 0x00000000], [0x80000001, 0x00000000], [0x80008081, 0x80000000], [0x00008009, 0x80000000],
+        [0x0000008A, 0x00000000], [0x00000088, 0x00000000], [0x80008009, 0x00000000], [0x8000000A, 0x00000000],
+        [0x8000808B, 0x00000000], [0x0000008B, 0x80000000], [0x00008089, 0x80000000], [0x00008003, 0x80000000],
+        [0x00008002, 0x80000000], [0x00000080, 0x80000000], [0x0000800A, 0x00000000], [0x8000000A, 0x80000000],
+        [0x80008081, 0x80000000], [0x00008080, 0x80000000], [0x80000001, 0x00000000], [0x80008008, 0x80000000],
+    ];
+    $R = [[0,36,3,41,18],[1,44,10,45,2],[62,6,43,15,61],[28,55,25,21,56],[27,20,39,8,14]];
+    $rot = function ($lane, $n) {
+        [$lo, $hi] = $lane;
+        if ($n === 0) return [$lo, $hi];
+        if ($n >= 32) { [$lo, $hi] = [$hi, $lo]; $n -= 32; }
+        if ($n === 0) return [$lo, $hi];
+        return [(($lo << $n) | ($hi >> (32 - $n))) & 0xFFFFFFFF, (($hi << $n) | ($lo >> (32 - $n))) & 0xFFFFFFFF];
+    };
+    for ($round = 0; $round < 24; $round++) {
+        $C = [];
+        for ($x = 0; $x < 5; $x++) {
+            $lo = 0; $hi = 0;
+            for ($y = 0; $y < 5; $y++) { $lo ^= $st[$x + 5 * $y][0]; $hi ^= $st[$x + 5 * $y][1]; }
+            $C[$x] = [$lo, $hi];
+        }
+        for ($x = 0; $x < 5; $x++) {
+            $d = $rot($C[($x + 1) % 5], 1);
+            $D = [$C[($x + 4) % 5][0] ^ $d[0], $C[($x + 4) % 5][1] ^ $d[1]];
+            for ($y = 0; $y < 5; $y++) { $st[$x + 5 * $y][0] ^= $D[0]; $st[$x + 5 * $y][1] ^= $D[1]; }
+        }
+        $B = array_fill(0, 25, [0, 0]);
+        for ($x = 0; $x < 5; $x++) for ($y = 0; $y < 5; $y++) $B[$y + 5 * ((2 * $x + 3 * $y) % 5)] = $rot($st[$x + 5 * $y], $R[$x][$y]);
+        for ($x = 0; $x < 5; $x++) for ($y = 0; $y < 5; $y++) {
+            $i = $x + 5 * $y; $i1 = ($x + 1) % 5 + 5 * $y; $i2 = ($x + 2) % 5 + 5 * $y;
+            $st[$i] = [$B[$i][0] ^ ((~$B[$i1][0] & 0xFFFFFFFF) & $B[$i2][0]), $B[$i][1] ^ ((~$B[$i1][1] & 0xFFFFFFFF) & $B[$i2][1])];
+        }
+        $st[0][0] ^= $RC[$round][0];
+        $st[0][1] ^= $RC[$round][1];
+    }
+}
+function g3_keccak256($data) {
+    $rate = 136;
+    $st = array_fill(0, 25, [0, 0]);
+    $absorb = function ($block) use (&$st) {
+        $len = strlen($block);
+        for ($i = 0; $i < $len; $i++) {
+            $lane = intdiv($i, 8); $pos = $i % 8; $b = ord($block[$i]);
+            if ($pos < 4) $st[$lane][0] ^= $b << (8 * $pos); else $st[$lane][1] ^= $b << (8 * ($pos - 4));
+        }
+        g3_keccak_f1600($st);
+    };
+    $offset = 0; $total = strlen($data);
+    while ($total - $offset >= $rate) { $absorb(substr($data, $offset, $rate)); $offset += $rate; }
+    $rest = substr($data, $offset);
+    $last = str_pad($rest, $rate, "\0");
+    $last[strlen($rest)] = chr(ord($last[strlen($rest)]) | 0x01);
+    $last[$rate - 1] = chr(ord($last[$rate - 1]) | 0x80);
+    $absorb($last);
+    $out = '';
+    for ($lane = 0; $lane < 4; $lane++) {
+        for ($j = 0; $j < 4; $j++) $out .= chr(($st[$lane][0] >> (8 * $j)) & 0xFF);
+        for ($j = 0; $j < 4; $j++) $out .= chr(($st[$lane][1] >> (8 * $j)) & 0xFF);
+    }
+    return bin2hex($out);
+}
+function g3_ec_add($P, $Q) {
+    if ($P === null) return $Q;
+    if ($Q === null) return $P;
+    $p = gmp_init('FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEFFFFFC2F', 16);
+    [$x1, $y1] = $P; [$x2, $y2] = $Q;
+    if (gmp_cmp($x1, $x2) === 0) {
+        if (gmp_cmp(gmp_mod(gmp_add($y1, $y2), $p), 0) === 0) return null;
+        $m = gmp_mul(gmp_invert(gmp_mod(gmp_mul(2, $y1), $p), $p), gmp_mul(3, gmp_powm($x1, 2, $p)));
+    } else {
+        $m = gmp_mul(gmp_invert(gmp_mod(gmp_sub($x2, $x1), $p), $p), gmp_sub($y2, $y1));
+    }
+    $m = gmp_mod($m, $p); if (gmp_cmp($m, 0) < 0) $m = gmp_add($m, $p);
+    $x3 = gmp_mod(gmp_sub(gmp_sub(gmp_powm($m, 2, $p), $x1), $x2), $p); if (gmp_cmp($x3, 0) < 0) $x3 = gmp_add($x3, $p);
+    $y3 = gmp_mod(gmp_sub(gmp_mul($m, gmp_sub($x1, $x3)), $y1), $p); if (gmp_cmp($y3, 0) < 0) $y3 = gmp_add($y3, $p);
+    return [$x3, $y3];
+}
+function g3_ec_mul($P, $k) {
+    $R = null; $bits = gmp_strval($k, 2);
+    for ($i = 0; $i < strlen($bits); $i++) {
+        $R = g3_ec_add($R, $R);
+        if ($bits[$i] === '1') $R = g3_ec_add($R, $P);
+    }
+    return $R;
+}
+function g3_ec_recover($hashHex, $rHex, $sHex, $recid) {
+    $p = gmp_init('FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEFFFFFC2F', 16);
+    $n = gmp_init('FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141', 16);
+    $G = [gmp_init('79BE667EF9DCBBAC55A06295CE870B07029BFCDB2DCE28D959F2815B16F81798', 16), gmp_init('483ADA7726A3C4655DA4FBFC0E1108A8FD17B448A68554199C47D08FFB10D4B8', 16)];
+    $r = gmp_init($rHex, 16); $s = gmp_init($sHex, 16); $e = gmp_init($hashHex, 16);
+    $y2 = gmp_mod(gmp_add(gmp_powm($r, 3, $p), 7), $p);
+    $y = gmp_powm($y2, gmp_div_q(gmp_add($p, 1), 4), $p);
+    if (intval(gmp_strval(gmp_mod($y, 2))) !== $recid) $y = gmp_sub($p, $y);
+    $rInv = gmp_invert($r, $n);
+    $sR = g3_ec_mul([$r, $y], $s);
+    $eG = g3_ec_mul($G, $e);
+    $Q = g3_ec_mul(g3_ec_add($sR, [$eG[0], gmp_sub($p, $eG[1])]), $rInv);
+    if ($Q === null) return '';
+    $qx = str_pad(gmp_strval($Q[0], 16), 64, '0', STR_PAD_LEFT);
+    $qy = str_pad(gmp_strval($Q[1], 16), 64, '0', STR_PAD_LEFT);
+    return '0x' . substr(g3_keccak256(hex2bin($qx . $qy)), -40);
+}
+function g3_recover_address($message, $sigHex) {
+    if (!preg_match('/^0x[0-9a-fA-F]{130}$/', (string) $sigHex)) return '';
+    $sig = hex2bin(substr($sigHex, 2));
+    $v = ord($sig[64]); $recid = $v >= 27 ? $v - 27 : $v;
+    if ($recid > 1) return '';
+    $hash = g3_keccak256("\x19Ethereum Signed Message:\n" . strlen($message) . $message);
+    return g3_ec_recover($hash, bin2hex(substr($sig, 0, 32)), bin2hex(substr($sig, 32, 32)), $recid);
+}
+function g3_siwe_message($nonce) {
+    return "GOLDT Pay quiere verificar tu billetera.\n\nDominio: " . wp_parse_url(home_url(), PHP_URL_HOST) . "\nNonce: $nonce\nCadena: BSC Testnet (97)";
+}
+function g3_siwe_issue_nonce($purpose) {
+    $nonce = wp_generate_password(16, false);
+    set_transient('g3_siwe_' . $nonce, $purpose . '|' . get_current_user_id(), 5 * MINUTE_IN_SECONDS);
+    return $nonce;
+}
+function g3_siwe_consume_nonce($nonce, $purpose) {
+    $v = get_transient('g3_siwe_' . $nonce);
+    if (!$v) return false;
+    delete_transient('g3_siwe_' . $nonce);
+    [$p, $uid] = array_pad(explode('|', (string) $v), 2, '0');
+    if ($p !== $purpose) return false;
+    if ($purpose === 'link' && intval($uid) !== get_current_user_id()) return false;
+    return true;
+}
+function g3_user_by_wallet($addr) {
+    $us = get_users(['meta_key' => '_g3_wallet', 'meta_value' => strtolower((string) $addr), 'number' => 1]);
+    return $us ? $us[0] : null;
+}
+add_action('wp_ajax_g3_siwe_nonce', 'g3_ajax_siwe_nonce');
+add_action('wp_ajax_nopriv_g3_siwe_nonce', 'g3_ajax_siwe_nonce');
+function g3_ajax_siwe_nonce() {
+    $purpose = sanitize_text_field(wp_unslash($_POST['purpose'] ?? 'login'));
+    if (!in_array($purpose, ['login', 'link'], true)) wp_send_json_error(['msg' => 'Propósito no válido.']);
+    if ($purpose === 'link' && !is_user_logged_in()) wp_send_json_error(['msg' => 'Inicia sesión primero.']);
+    $nonce = g3_siwe_issue_nonce($purpose);
+    wp_send_json_success(['nonce' => $nonce, 'message' => g3_siwe_message($nonce)]);
+}
+add_action('wp_ajax_g3_siwe_link', function () {
+    $nonce = sanitize_text_field(wp_unslash($_POST['nonce'] ?? ''));
+    $sig = sanitize_text_field(wp_unslash($_POST['signature'] ?? ''));
+    if (!g3_siwe_consume_nonce($nonce, 'link')) wp_send_json_error(['msg' => 'El desafío expiró o no es válido: inténtalo de nuevo.']);
+    $addr = g3_recover_address(g3_siwe_message($nonce), $sig);
+    if (!$addr) wp_send_json_error(['msg' => 'La firma no se pudo verificar.']);
+    $otro = g3_user_by_wallet($addr);
+    if ($otro && $otro->ID !== get_current_user_id()) wp_send_json_error(['msg' => 'Esa billetera ya está vinculada a otra cuenta.']);
+    update_user_meta(get_current_user_id(), '_g3_wallet', strtolower($addr));
+    wp_send_json_success(['msg' => 'Billetera vinculada: ' . $addr, 'address' => $addr]);
+});
+add_action('wp_ajax_nopriv_g3_siwe_login', function () {
+    $nonce = sanitize_text_field(wp_unslash($_POST['nonce'] ?? ''));
+    $sig = sanitize_text_field(wp_unslash($_POST['signature'] ?? ''));
+    if (!g3_siwe_consume_nonce($nonce, 'login')) wp_send_json_error(['msg' => 'El desafío expiró o no es válido: inténtalo de nuevo.']);
+    $addr = g3_recover_address(g3_siwe_message($nonce), $sig);
+    if (!$addr) wp_send_json_error(['msg' => 'La firma no se pudo verificar.']);
+    $user = g3_user_by_wallet($addr);
+    if (!$user) wp_send_json_error(['msg' => 'Esta billetera no está vinculada a ninguna cuenta. Entra con tu contraseña y vincúlala en Mi cuenta → Billetera Web3.']);
+    wp_set_current_user($user->ID);
+    wp_set_auth_cookie($user->ID, true);
+    wp_send_json_success(['msg' => 'Sesión iniciada con tu billetera.', 'redirect' => wc_get_page_permalink('myaccount')]);
+});
+add_action('init', function () { add_rewrite_endpoint('goldt-wallet', EP_ROOT | EP_PAGES); });
+add_filter('woocommerce_account_menu_items', function ($items) {
+    $items['goldt-wallet'] = 'Billetera Web3';
+    return $items;
+});
+add_action('wp_enqueue_scripts', function () {
+    if (function_exists('is_account_page') && is_account_page()) {
+        wp_enqueue_script('ethers', 'https://cdn.jsdelivr.net/npm/ethers@6.13.4/dist/ethers.umd.min.js', [], '6.13.4', true);
+        wp_enqueue_script('g3-siwe', plugins_url('assets/siwe.js', __FILE__), ['ethers'], '1.6.0', true);
+        wp_localize_script('g3-siwe', 'G3SIWE', ['ajax' => admin_url('admin-ajax.php')]);
+    }
+});
+add_action('woocommerce_login_form_end', function () {
+    echo '<p><button type="button" id="g3-siwe-login-btn" class="button" style="width:100%">Acceder con tu billetera (Web3)</button></p>';
+    echo '<p id="g3-siwe-msg" style="font-size:.9em"></p>';
+    echo '<p style="font-size:.8em;opacity:.75">Solo si ya vinculaste tu billetera a tu cuenta. Firmarás un mensaje de verificación: no cuesta gas ni mueve fondos.</p>';
+});
+add_action('woocommerce_account_goldt-wallet_endpoint', function () {
+    $uid = get_current_user_id();
+    if (!empty($_POST['g3_unlink']) && isset($_POST['g3_unlink_nonce']) && wp_verify_nonce(sanitize_text_field(wp_unslash($_POST['g3_unlink_nonce'])), 'g3_unlink')) {
+        delete_user_meta($uid, '_g3_wallet');
+        echo '<p>Billetera desvinculada.</p>';
+    }
+    $addr = get_user_meta($uid, '_g3_wallet', true);
+    echo '<h3>Billetera Web3</h3>';
+    if ($addr) {
+        echo '<p>Tu billetera vinculada: <code>' . esc_html($addr) . '</code>. Con ella puedes acceder sin contraseña (botón «Acceder con tu billetera» en el formulario de acceso).</p>';
+        echo '<form method="post"><input type="hidden" name="g3_unlink_nonce" value="' . esc_attr(wp_create_nonce('g3_unlink')) . '"><p><button class="button" name="g3_unlink" value="1">Desvincular billetera</button></p></form>';
+    } else {
+        echo '<p>Aún no tienes billetera vinculada. Vincularla te permite acceder firmando un mensaje con tu billetera (sin gas, sin mover fondos) y deja tu cuenta lista para el mundo Web3.</p>';
+        echo '<p><button type="button" id="g3-link-btn" class="button alt">Vincular mi billetera</button></p><p id="g3-siwe-msg" style="font-size:.9em"></p>';
+    }
+});
+
 // Moneda base por producto: campo VACÍO por defecto (sin moneda obligatoria).
 // El comerciante elige la moneda base de cada producto; el precio que escribe
 // en la ficha se entiende denominado en esa moneda y la pasarela lo cotiza
 // contra el canal fijo del Oráculo en la moneda de pago que elija el cliente.
 add_action('add_meta_boxes', function () {
-    add_meta_box('g3_base_iso', 'Moneda base (ISO_f)', function ($post) {
-        $cur = strtoupper((string) get_post_meta($post->ID, '_g3_base_iso', true));
+    add_meta_box('g3_base_iso', 'Moneda base del producto', function ($post) {
+        $cur = (string) get_post_meta($post->ID, '_g3_base_iso', true);
         echo '<p><select name="_g3_base_iso" style="width:100%">';
         echo '<option value="">— Sin moneda base (elegir) —</option>';
+        echo '<optgroup label="Tokens ISO_f del ecosistema">';
         foreach (g3_registry() as $iso => $t) {
             echo '<option value="' . esc_attr($iso) . '"' . selected($cur, $iso, false) . '>' . esc_html($iso . '_f — ' . $iso) . '</option>';
         }
+        echo '</optgroup>';
+        $gwTmp = new WC_Gateway_Goldt_Web3();
+        $libres = g3_free_tokens($gwTmp);
+        if ($libres) {
+            echo '<optgroup label="Tokens libres declarados por la tienda">';
+            foreach ($libres as $t) {
+                $val = 'FREE:' . $t['address'];
+                echo '<option value="' . esc_attr($val) . '"' . selected($cur, $val, false) . '>' . esc_html($t['symbol'] . ' — token libre (precio en ese token)') . '</option>';
+            }
+            echo '</optgroup>';
+        }
         echo '</select></p>';
-        echo '<p style="font-size:.85em;opacity:.8">El precio de esta ficha se entiende en esta moneda. Sin moneda base, la pasarela Web3 no puede cotizar el producto. Solo ISO_f mapeados.</p>';
+        echo '<p style="font-size:.85em;opacity:.8">El precio de esta ficha se entiende en esta moneda. Sin moneda base, la pasarela Web3 no puede cotizar el producto. Base ISO_f: cotiza por el canal fijo del Oráculo. Base libre: el precio está denominado en ese token y convierte por la tasa declarada de la tienda.</p>';
         wp_nonce_field('g3_base_iso_save', 'g3_base_iso_nonce');
     }, 'product', 'side');
 });
 add_action('save_post_product', function ($post_id) {
     if (!isset($_POST['g3_base_iso_nonce']) || !wp_verify_nonce(sanitize_text_field(wp_unslash($_POST['g3_base_iso_nonce'])), 'g3_base_iso_save')) return;
     if (defined('DOING_AUTOSAVE') && DOING_AUTOSAVE) return;
-    $iso = strtoupper(sanitize_text_field(wp_unslash($_POST['_g3_base_iso'] ?? '')));
-    if ($iso && !isset(g3_registry()[$iso])) $iso = '';
-    update_post_meta($post_id, '_g3_base_iso', $iso);
+    $val = sanitize_text_field(wp_unslash($_POST['_g3_base_iso'] ?? ''));
+    if ($val && stripos($val, 'FREE:') === 0) {
+        $val = preg_match('/^FREE:0x[0-9a-fA-F]{40}$/', $val) ? 'FREE:' . substr($val, 5) : '';
+    } else {
+        $val = strtoupper($val);
+        if ($val && !isset(g3_registry()[$val])) $val = '';
+    }
+    update_post_meta($post_id, '_g3_base_iso', $val);
 });
 
 // Instrucciones de pago en la página del pedido (order-pay y gracias)
@@ -481,7 +848,10 @@ function g3_render_instructions($order) {
     $expires = intval($order->get_meta('_g3_quote_expires'));
     wp_enqueue_script('ethers', 'https://cdn.jsdelivr.net/npm/ethers@6.13.4/dist/ethers.umd.min.js', [], '6.13.4', true);
     wp_enqueue_script('g3-qrcode', plugins_url('assets/qrcode.js', __FILE__), [], '1.4.4', true);
-    wp_enqueue_script('g3-pay', plugins_url('assets/pay.js', __FILE__), ['ethers', 'g3-qrcode'], '1.3.0', true);
+    $gwTmp = new WC_Gateway_Goldt_Web3();
+    $wcId = trim((string) $gwTmp->get_option('wc_project_id'));
+    if ($wcId) wp_enqueue_script('g3-wc', plugins_url('assets/wc-provider.js', __FILE__), [], '2.21.1', true);
+    wp_enqueue_script('g3-pay', plugins_url('assets/pay.js', __FILE__), ['ethers', 'g3-qrcode'], '1.5.0', true);
     wp_localize_script('g3-pay', 'G3PAY', [
         'ajax' => admin_url('admin-ajax.php'),
         'nonce' => wp_create_nonce('g3_verify'),
@@ -492,6 +862,7 @@ function g3_render_instructions($order) {
         'amount' => (string) $amount,
         'collector' => $collector,
         'symbol' => $symbol,
+        'wcProjectId' => $wcId,
     ]);
     echo '<section><h2>Paga con ' . esc_html($symbol) . ' (BSC Testnet)</h2>';
     echo '<p>Monto exacto: <strong>' . esc_html(number_format($amount, 6)) . ' ' . esc_html($symbol) . '</strong><br>';
@@ -501,7 +872,7 @@ function g3_render_instructions($order) {
     if (is_array($quotes) && $quotes) {
         echo '<p style="font-size:.9em">Cotización del <strong>canal fijo no volátil</strong> del Oráculo (la tasa no cambia en toda la ventana UTC, hasta ' . esc_html($order->get_meta('_g3_window_end')) . '):<br>';
         foreach ($quotes as $q) {
-            echo '· ' . esc_html(number_format(floatval($q['amount_from']), 2)) . ' ' . esc_html($q['from']) . ' → <strong>' . esc_html(number_format(floatval($q['amount_to']), 6)) . ' ' . esc_html($symbol) . '</strong><br>';
+            echo '· ' . esc_html(number_format(floatval($q['amount_from']), 2)) . ' ' . esc_html($q['from']) . ' → <strong>' . esc_html(number_format(floatval($q['amount_to']), 6)) . ' ' . esc_html($q['to_label'] ?? $symbol) . '</strong><br>';
         }
         echo '</p>';
     }
@@ -509,7 +880,9 @@ function g3_render_instructions($order) {
     echo '<div style="margin:1em 0"><p><strong>¿Pagas desde tu teléfono?</strong> Escanea este código con tu billetera (MetaMask Mobile, Trust Wallet…): la transferencia se abre ya rellenada con el token, el destino y el monto exacto. La firmas en tu teléfono y luego pegas aquí el hash para verificar.</p>';
     echo '<div data-qr-uri="' . esc_attr($uri681) . '" style="width:220px;max-width:60vw;background:#fff;padding:6px"></div>';
     echo '<p style="font-size:.8em;opacity:.75;word-break:break-all">URI de pago (EIP-681): ' . esc_html($uri681) . '</p></div>';
+    echo '<p style="font-size:.9em">Billetera: <span id="g3-wallet-addr">sin conectar</span></p>';
     echo '<p><button type="button" id="g3-pay-btn" class="button alt">Pagar con MetaMask</button></p>';
+    if ($wcId) echo '<p><button type="button" id="g3-wc-btn" class="button">Pagar con WalletConnect (QR: firma en tu teléfono y el hash vuelve solo)</button></p>';
     echo '<p>¿Pagaste manualmente? Pega el hash de tu transacción:<br><input type="text" id="g3-txid" placeholder="0x…" style="width:100%;max-width:520px;font-family:monospace"> ';
     echo '<button type="button" id="g3-verify-btn" class="button">Verificar en cadena</button></p>';
     echo '<p id="g3-msg" style="font-size:.9em"></p>';

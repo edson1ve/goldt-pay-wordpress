@@ -5,9 +5,15 @@ Pasarela de pago Web3 para WooCommerce: cobra en tokens **ISO_f** del ecosistema
 > ## Declaración de la casa — léela antes de instalar
 > **Esto es una capa de utilidad base.** El sistema está diseñado para el **comercio P2P en persona**; las vías de tienda en línea **extienden su funcionalidad** y exigen **conocimientos sólidos** para instalarlas y operarlas. **El uso es a riesgo del interesado.** No hay garantía de ningún tipo, ni soporte comprometido, ni custodia: tus claves son tuyas y jamás salen de tu billetera.
 
+## Cadena base: BSC
+
+Esta herramienta **se estudia, desarrolla, prueba y despliega para la cadena BSC**. El código es compatible con Ethereum a nivel EVM (las mismas rutas funcionan), pero el proyecto **no se diseña para Ethereum por sus costes de gas**, y la base **no es multichain**: una sola cadena, bien hecha.
+
 ## Qué hace
 
-- Acepta **solo tokens ISO_f mapeados** (registro de contratos incluido, `isof-registry.json`). Cada token vale **1:1 con su unidad ISO**: no hay «precio del token», hay conversión entre unidades.
+- Acepta los **tokens ISO_f mapeados** del ecosistema (registro de contratos incluido, `isof-registry.json`). Cada token vale **1:1 con su unidad ISO**: no hay «precio del token», hay conversión entre unidades.
+- Y acepta **tokens libres**: cualquier token de la cadena que tu tienda declare por dirección de contrato para recibirlo **en tu propia billetera**, a la tasa en USD que **tú declaras** y que se muestra al cliente antes de pagar. **Nadie está obligado a adoptar GOLDT/GOLDVE para usar esta pasarela.**
+- Pagar puede hacerse con **MetaMask**, con **WalletConnect** (QR: firmas en el teléfono y el hash vuelve solo; requiere tu Project ID gratuito de Reown) o escaneando el **QR EIP-681** con cualquier billetera. También puedes **acceder con tu billetera** (SIWE) si la vinculas a tu cuenta.
 - Cada producto elige su **moneda base** (campo vacío por defecto: no hay moneda obligatoria) y el comerciante elige las **monedas de pago aceptadas**.
 - La cotización la calcula el **Oráculo** por su canal **no volátil** (matriz fija por ventana de 24 h anclada a las 00:00 UTC). La tienda nunca cotiza con el mercado en vivo: es una regla del constructor de esta herramienta.
 - Pago a elegir por el cliente: **MetaMask** en el navegador, **QR EIP-681** para firmar desde el teléfono con cualquier billetera, o transferencia manual con hash. El servidor verifica el recibo en cadena (contrato, destinatario, monto, vigencia, confirmaciones) y solo entonces marca el pedido pagado. Un mismo hash nunca paga dos pedidos.
@@ -32,10 +38,11 @@ Piloto sobre **BSC Testnet** (chainId 97): los tokens de prueba no tienen valor 
 
 ## Reglas del constructor (condiciones para cualquier derivado)
 
-1. Cotización **solo** del canal de precios no volátil del Oráculo; prohibido por diseño cotizar pagos con el mercado en vivo.
-2. Solo tokens ISO_f del registro mapeado; el registro se actualiza con el ecosistema, no a mano alzada.
+1. Las conversiones **ISO_f** se cotizan **solo** del canal de precios no volátil del Oráculo; prohibido por diseño cotizarlas con el mercado en vivo. Los **tokens libres** convierten a la tasa que la tienda declara, siempre visible para el cliente antes de pagar (nunca una tasa oculta).
+2. Los tokens ISO_f salen solo del registro mapeado; el registro se actualiza con el ecosistema, no a mano alzada. Los tokens libres se declaran por contrato y la tienda responde por su tasa declarada.
 3. Sin custodia: ningún derivado puede pedir, guardar ni transmitir claves privadas o frases semilla.
 4. El estado «pagado» lo decide únicamente la verificación en cadena en el servidor.
+5. Cadena base BSC: ningún derivado se presentará como «multichain» ni como diseñado para Ethereum; la compatibilidad EVM es un hecho técnico, no la línea de diseño (gas).
 
 ## Licencia
 

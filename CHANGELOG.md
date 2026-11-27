@@ -1,5 +1,14 @@
 # Registro de cambios — GOLDT Pay para WordPress
 
+## v1.7.0 — 2026-11-27
+- Tokens libres: cualquier tienda declara tokens por contrato (símbolo/decimales leídos de la cadena, existencia verificada al guardar) y los recibe en su propia billetera a su tasa declarada en USD, visible para el cliente. Producto con base en token libre y pivote por USD documentado por tramos. Doctrina de cadena fijada: base BSC; compatibilidad EVM con Ethereum sin diseño para Ethereum (gas); nada de multichain. Batería: 9/9, con regresión ISO_f intacta.
+
+## v1.6.0 — 2026-11-27
+- Fase E (Web3 primero): detección de billeteras EIP-6963 y acceso con billetera (SIWE): Keccak-256 propio y recuperación secp256k1 en el servidor (GMP), verificados contra vectores oficiales y de ethers; vinculación previa obligatoria, desafíos de un solo uso. Batería: 8/8.
+
+## v1.5.0 — 2026-11-27
+- Fase B: WalletConnect v2 integrado y opcional (librería incluida en el paquete): se activa con el Project ID de la tienda; sin él, la pasarela degrada a MetaMask / QR EIP-681 / manual.
+
 ## v1.4.1 — 2026-11-27
 - Actualizador nativo contra las releases de GitHub (Fase D): el paquete se distribuye solo desde el repositorio oficial.
 
