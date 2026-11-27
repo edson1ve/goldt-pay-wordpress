@@ -1,0 +1,22 @@
+AVISO — GOLDT Pay para WordPress (capa de utilidad base)
+
+1. NATURALEZA. Este paquete es una capa de utilidad base del ecosistema
+   GOLDT/GOLDVE. El sistema está diseñado para el comercio P2P en persona;
+   las vías de tienda en línea extienden su funcionalidad.
+
+2. RIESGO. El uso es a riesgo del interesado. Instalar y operar una tienda
+   en línea con esta herramienta exige conocimientos sólidos de WordPress,
+   WooCommerce y billeteras Web3. Sin garantía de ningún tipo.
+
+3. SIN CUSTODIA. La herramienta nunca pide, guarda ni transmite claves
+   privadas ni frases semillas. Quien te las pida en nombre de GOLDT Pay
+   está intentando robarte.
+
+4. REGLAS DEL CONSTRUCTOR (obligatorias en todo derivado):
+   - Cotización solo del canal de precios NO VOLÁTIL del Oráculo
+     Centralizado (ventana UTC); nunca del mercado en vivo.
+   - Solo tokens ISO_f del registro mapeado del ecosistema.
+   - El estado «pagado» lo decide solo la verificación en cadena en el
+     servidor.
+   - El autenticador (2FA) protege cuentas; jamás se presenta como firma
+     de transacciones: firmar es tarea exclusiva de la billetera del pagador.

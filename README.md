@@ -1,0 +1,42 @@
+# GOLDT Pay para WordPress
+
+Pasarela de pago Web3 para WooCommerce: cobra en tokens **ISO_f** del ecosistema GOLDT/GOLDVE (BSC), con cotización del **canal fijo no volátil** del Oráculo Centralizado y verificación de pagos en cadena, sin custodia de claves.
+
+> ## Declaración de la casa — léela antes de instalar
+> **Esto es una capa de utilidad base.** El sistema está diseñado para el **comercio P2P en persona**; las vías de tienda en línea **extienden su funcionalidad** y exigen **conocimientos sólidos** para instalarlas y operarlas. **El uso es a riesgo del interesado.** No hay garantía de ningún tipo, ni soporte comprometido, ni custodia: tus claves son tuyas y jamás salen de tu billetera.
+
+## Qué hace
+
+- Acepta **solo tokens ISO_f mapeados** (registro de contratos incluido, `isof-registry.json`). Cada token vale **1:1 con su unidad ISO**: no hay «precio del token», hay conversión entre unidades.
+- Cada producto elige su **moneda base** (campo vacío por defecto: no hay moneda obligatoria) y el comerciante elige las **monedas de pago aceptadas**.
+- La cotización la calcula el **Oráculo** por su canal **no volátil** (matriz fija por ventana de 24 h anclada a las 00:00 UTC). La tienda nunca cotiza con el mercado en vivo: es una regla del constructor de esta herramienta.
+- Pago a elegir por el cliente: **MetaMask** en el navegador, **QR EIP-681** para firmar desde el teléfono con cualquier billetera, o transferencia manual con hash. El servidor verifica el recibo en cadena (contrato, destinatario, monto, vigencia, confirmaciones) y solo entonces marca el pedido pagado. Un mismo hash nunca paga dos pedidos.
+- **Autenticador (2FA TOTP) nativo y obligatorio por defecto** para pagar con tokens, y como confirmación (step-up) del comerciante para cambios críticos. El autenticador protege la cuenta; **no firma transacciones**: firmar es tarea de la billetera.
+- El servidor **nunca custodia claves ni firma**: solo lee la cadena y las API del Oráculo.
+
+## Instalación
+
+Requisitos: WordPress + WooCommerce, PHP 8.x, y conocimientos sólidos de administración de WordPress y de billeteras Web3. Pasos detallados en [INSTALACION.md](INSTALACION.md).
+
+1. Descarga el `.zip` de la última *release* de **este repositorio** (es el único canal oficial de distribución).
+2. En WordPress: Plugins → Añadir nuevo → Subir plugin → instala y activa `goldt-web3-gateway`.
+3. Configura en WooCommerce → Ajustes → Pagos → «Web3 — Tokens del ecosistema GOLDVE»: tu billetera recaudadora, las monedas aceptadas y el canal fijo del Oráculo.
+4. En cada producto, elige su **moneda base (ISO_f)**.
+5. Cada usuario que pague con tokens debe activar su **autenticador** en Mi cuenta → Seguridad 2FA (GOLDT Pay).
+
+Las actualizaciones llegan por el propio WordPress, consultando las *releases* de este repositorio (actualizador nativo incluido).
+
+## Red y estado
+
+Piloto sobre **BSC Testnet** (chainId 97): los tokens de prueba no tienen valor real. La red principal solo se habilitará cuando los contratos canónicos del ecosistema estén en producción.
+
+## Reglas del constructor (condiciones para cualquier derivado)
+
+1. Cotización **solo** del canal de precios no volátil del Oráculo; prohibido por diseño cotizar pagos con el mercado en vivo.
+2. Solo tokens ISO_f del registro mapeado; el registro se actualiza con el ecosistema, no a mano alzada.
+3. Sin custodia: ningún derivado puede pedir, guardar ni transmitir claves privadas o frases semilla.
+4. El estado «pagado» lo decide únicamente la verificación en cadena en el servidor.
+
+## Licencia
+
+Código bajo licencia MIT (ver [LICENSE](LICENSE)). La declaración de riesgo y las reglas del constructor ([NOTICE](NOTICE)) acompañan siempre al paquete.
