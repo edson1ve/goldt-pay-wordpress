@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Pasarela Web3 GOLDT (piloto testnet)
  * Description: Pasarela de pago WooCommerce abierta, en BSC Testnet: tokens ISO_f mapeados del ecosistema Y tokens libres que cualquier tienda declara por contrato para recibir en su propia billetera (nadie está obligado a adoptar GOLDT/GOLDVE). REGLA DEL CONSTRUCTOR: las conversiones ISO_f se cotizan SOLO en el canal de precios NO VOLÁTIL del Oráculo (matriz fija por ventana UTC de 24 h, cálculo en el Oráculo), nunca en el mercado en vivo; los tokens libres convierten a la tasa en USD que la tienda declara y que se muestra al cliente antes de pagar. Cada producto elige su moneda base (sin moneda por defecto); cada token ISO_f vale 1:1 con su unidad ISO. Verificación de pagos en cadena por RPC. Solo lectura onchain: nunca custodia claves ni firma. CADENA BASE: BSC — se estudia, desarrolla, prueba y despliega para BSC, con compatibilidad EVM/Ethereum a nivel de código; el proyecto NO se diseña para Ethereum por sus costes de gas y la base no es multichain.
- * Version: 1.8.2
+ * Version: 1.8.3
  * Author: Ecosistema GOLDVE
  */
 if (!defined('ABSPATH')) exit;
@@ -495,16 +495,30 @@ function g3_totp_code($secretB32, $ts = null) {
     $code = ((ord($hash[$offset]) & 0x7f) << 24) | ((ord($hash[$offset + 1]) & 0xff) << 16) | ((ord($hash[$offset + 2]) & 0xff) << 8) | (ord($hash[$offset + 3]) & 0xff);
     return str_pad((string) ($code % 1000000), 6, '0', STR_PAD_LEFT);
 }
-function g3_totp_verify($secretB32, $code) {
+function g3_totp_matched_step($secretB32, $code) {
     $code = preg_replace('/\D/', '', (string) $code);
-    if (strlen($code) !== 6 || !$secretB32) return false;
-    for ($w = -1; $w <= 1; $w++) if (hash_equals(g3_totp_code($secretB32, time() + $w * 30), $code)) return true;
-    return false;
+    if (strlen($code) !== 6 || !$secretB32) return null;
+    $step = intdiv(time(), 30);
+    for ($w = -1; $w <= 1; $w++) if (hash_equals(g3_totp_code($secretB32, ($step + $w) * 30), $code)) return $step + $w;
+    return null;
 }
+function g3_totp_verify($secretB32, $code) { return g3_totp_matched_step($secretB32, $code) !== null; }
 function g3_2fa_active($uid) { return $uid && (bool) get_user_meta($uid, '_g3_totp_active', true); }
 function g3_2fa_check_user_code($uid, $code) {
     $secret = get_user_meta($uid, '_g3_totp_secret', true);
-    if ($secret && g3_totp_verify($secret, $code)) return true;
+    if ($secret) {
+        $step = g3_totp_matched_step($secret, $code);
+        if ($step !== null) {
+            // Anti-reuso (v1.8.3): un código TOTP sirve UNA vez. Sin esto, un
+            // código interceptado podía reutilizarse durante toda su ventana
+            // (±30 s) para otro cambio crítico — hallazgo VULN-1 de la campaña
+            // de pruebas del Asesor, confirmado en vivo el 2026-11-27.
+            $last = intval(get_user_meta($uid, '_g3_totp_last_step', true) ?: -1);
+            if ($step <= $last) return false;
+            update_user_meta($uid, '_g3_totp_last_step', $step);
+            return true;
+        }
+    }
     // Códigos de respaldo: un solo uso, guardados como hashes.
     $backups = get_user_meta($uid, '_g3_backup_hashes', true);
     if (is_array($backups) && $backups) {
@@ -538,7 +552,7 @@ add_action('init', function () { add_rewrite_endpoint('goldt-2fa', EP_ROOT | EP_
 // cuando el plugin se actualiza copiando archivos, y la puerta de acceso
 // entra en bucle de redirecciones contra una URL que aún no resuelve.
 add_action('init', function () {
-    if (get_option('g3_plugin_version') !== '1.8.2') { flush_rewrite_rules(false); update_option('g3_plugin_version', '1.8.2'); }
+    if (get_option('g3_plugin_version') !== '1.8.3') { flush_rewrite_rules(false); update_option('g3_plugin_version', '1.8.3'); }
 }, 20);
 // Registrar los endpoints también en la lista propia de WooCommerce: sin
 // esto, is_wc_endpoint_url() no los reconoce (WC usa su lista, no la de WP)
@@ -1025,7 +1039,7 @@ function g3_render_instructions($order) {
     $gwTmp = new WC_Gateway_Goldt_Web3();
     $wcId = trim((string) $gwTmp->get_option('wc_project_id'));
     if ($wcId) wp_enqueue_script('g3-wc', plugins_url('assets/wc-provider.js', __FILE__), [], '2.21.1', true);
-    wp_enqueue_script('g3-pay', plugins_url('assets/pay.js', __FILE__), ['ethers', 'g3-qrcode'], '1.8.2', true);
+    wp_enqueue_script('g3-pay', plugins_url('assets/pay.js', __FILE__), ['ethers', 'g3-qrcode'], '1.8.3', true);
     wp_localize_script('g3-pay', 'G3PAY', [
         'ajax' => admin_url('admin-ajax.php'),
         'nonce' => wp_create_nonce('g3_verify'),

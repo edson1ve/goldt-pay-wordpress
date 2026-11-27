@@ -1,5 +1,8 @@
 # Registro de cambios — GOLDT Pay para WordPress
 
+## v1.8.3 — 2026-11-27
+- Seguridad (hallazgo VULN-1 de la campaña de pruebas del Asesor, confirmado en vivo): los códigos TOTP ahora son de UN SOLO USO también en la verificación — antes, un mismo código válido podía reutilizarse durante toda su ventana (±30 s) para varios cambios críticos; la verificación registra el último paso temporal aceptado por usuario y rechaza cualquier código de ese paso o anteriores. Los códigos de respaldo ya eran de un solo uso. Sin cambios en el enrolamiento ni en el pago (que sigue sin pedir pasos extra).
+
 ## v1.8.2 — 2026-11-27
 - Arreglo del bucle de redirecciones al activar el autenticador: los endpoints propios se registran también en la lista de WooCommerce (`woocommerce_get_query_vars`) y la puerta de acceso los detecta por las variables de la petición; al cambiar la versión del plugin, las reglas de URL se regeneran una sola vez (antes, actualizar copiando archivos dejaba la página del autenticador redirigiendo sobre sí misma).
 
