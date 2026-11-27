@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Pasarela Web3 GOLDT (piloto testnet)
  * Description: Pasarela de pago WooCommerce abierta, en BSC Testnet: tokens ISO_f mapeados del ecosistema Y tokens libres que cualquier tienda declara por contrato para recibir en su propia billetera (nadie está obligado a adoptar GOLDT/GOLDVE). REGLA DEL CONSTRUCTOR: las conversiones ISO_f se cotizan SOLO en el canal de precios NO VOLÁTIL del Oráculo (matriz fija por ventana UTC de 24 h, cálculo en el Oráculo), nunca en el mercado en vivo; los tokens libres convierten a la tasa en USD que la tienda declara y que se muestra al cliente antes de pagar. Cada producto elige su moneda base (sin moneda por defecto); cada token ISO_f vale 1:1 con su unidad ISO. Verificación de pagos en cadena por RPC. Solo lectura onchain: nunca custodia claves ni firma. CADENA BASE: BSC — se estudia, desarrolla, prueba y despliega para BSC, con compatibilidad EVM/Ethereum a nivel de código; el proyecto NO se diseña para Ethereum por sus costes de gas y la base no es multichain.
- * Version: 1.7.0
+ * Version: 1.8.0
  * Author: Ecosistema GOLDVE
  */
 if (!defined('ABSPATH')) exit;
@@ -338,9 +338,13 @@ add_action('plugins_loaded', function () {
                 'accepted_isos' => ['title' => 'Monedas de pago aceptadas (ISO)', 'type' => 'textarea', 'description' => 'Códigos ISO en JSON que eliges aceptar, p. ej. ["USD","EUR","VES"]. Solo se admiten los ISO_f mapeados del ecosistema; cualquier otro código se descarta. Vacío = ninguna moneda habilitada: no hay moneda por defecto ni obligatoria, la elección es del comerciante.', 'default' => ''],
                 'fixed_api' => ['title' => 'Canal fijo del Oráculo (URL)', 'type' => 'text', 'default' => 'https://oraculo.criptoinversiones.net/api/fixed_rates.php', 'description' => 'Endpoint del canal de precios NO VOLÁTIL (matriz fija por ventana UTC de 24 h). La pasarela cotiza solo contra este canal; nunca contra el mercado en vivo.'],
                 'free_tokens' => ['title' => 'Tokens libres aceptados (JSON)', 'type' => 'textarea', 'default' => '', 'description' => 'Tokens CUALESQUIERA de la cadena que tu tienda acepta y recibe en tu billetera recaudadora, sin obligación de usar el ecosistema GOLDT/GOLDVE. Formato: [{"address":"0x…","manual_price_usd":1.0}] — la tasa en USD la declaras TÚ y se muestra al cliente antes de pagar; symbol y decimals son opcionales (se leen del contrato). Al guardar se verifica que cada contrato exista en la cadena. Vacío = ninguno.'],
-                'require_2fa' => ['title' => 'Exigir autenticador (2FA)', 'type' => 'checkbox', 'label' => 'Exigir cuenta con sesión iniciada y autenticador activo para pagar con tokens', 'default' => 'yes', 'description' => 'Política por defecto de la casa: el autenticador protege la cuenta (no firma transacciones; firmar es de la billetera).'],
-                'admin_totp' => ['title' => 'Tu código 2FA (solo cambios críticos)', 'type' => 'text', 'default' => '', 'description' => 'Si tu cuenta de administrador tiene el autenticador activo, los cambios de billetera recaudadora, monedas aceptadas o canal fijo exigen tu código de 6 dígitos (o uno de respaldo). El código no se guarda.'],
-                'wc_project_id' => ['title' => 'WalletConnect Project ID', 'type' => 'text', 'default' => '', 'description' => 'Opcional (Fase B): Project ID de WalletConnect/Reown (gratuito en cloud.reown.com). Con él, el cliente escanea un QR, firma en su teléfono y el hash vuelve solo. Vacío = WalletConnect desactivado; quedan MetaMask, el QR EIP-681 y el pago manual. Ojo: WalletConnect usa el relay de un tercero.'],
+                'require_2fa' => ['title' => 'Exigir autenticador (2FA)', 'type' => 'checkbox', 'label' => 'Exigir autenticador activo como requisito de acceso a la plataforma (no del pago)', 'default' => 'yes', 'description' => 'Modelo de acceso de la casa (v1.8): la persona se registra/ingresa con Google y, validada, activa su autenticador en el móvil ANTES de usar la tienda; cumplido eso, el pago es directo y no se le pide ningún paso extra (ningún código en el checkout ni en la página de pago: pedirlo ahí solo abriría ventanas de phishing). El autenticador es un control de seguridad de la tienda para clientes, administradores y gestores; no firma transacciones (firmar es de la billetera).'],
+                'admin_totp' => ['title' => 'Tu código 2FA (solo cambios críticos)', 'type' => 'text', 'default' => '', 'description' => 'Los cambios de billetera recaudadora, monedas aceptadas, canal fijo, tokens libres y credenciales de Google exigen tu autenticador activo y tu código de 6 dígitos (o uno de respaldo). Sin autenticador activo, esos cambios no se aplican. El código no se guarda.'],
+                'google_auth' => ['title' => 'Registro e ingreso con Google', 'type' => 'checkbox', 'label' => 'El registro e ingreso de clientes es con su cuenta de Google (vía predeterminada)', 'default' => 'yes', 'description' => 'Con las credenciales de abajo configuradas, el registro clásico con contraseña queda sustituido por «Continuar con Google» en la tienda (los administradores siguen pudiendo crear cuentas desde el panel). La URI de redirección que debes registrar en Google Cloud es: ' . home_url('/?g3_google_callback=1')],
+                'google_client_id' => ['title' => 'Google Client ID', 'type' => 'text', 'default' => '', 'description' => 'Client ID de OAuth 2.0 de tu proyecto en Google Cloud Console (APIs y servicios → Credenciales). Es SOLO para el registro/ingreso con Google; no tiene nada que ver con el Project ID de WalletConnect.'],
+                'google_client_secret' => ['title' => 'Google Client Secret', 'type' => 'password', 'default' => '', 'description' => 'Secreto del mismo cliente OAuth de Google. Vive solo en el servidor: jamás se muestra al cliente ni sale hacia su navegador.'],
+                'google_gmail_only' => ['title' => 'Solo cuentas @gmail.com', 'type' => 'checkbox', 'label' => 'Aceptar solo cuentas de Google con dirección @gmail.com', 'default' => 'yes', 'description' => 'La casa registra vía gmail.com. Desactívalo si un día aceptas cuentas Google de dominios propios (Workspace).'],
+                'wc_project_id' => ['title' => 'WalletConnect Project ID', 'type' => 'text', 'default' => '', 'description' => 'Opcional. NO es de Google: es el identificador gratuito que Reown (la empresa detrás de WalletConnect) asigna a tu aplicación en cloud.reown.com para autorizarla a usar su repetidor (relay), el puente que lleva la solicitud de firma desde la página hasta la billetera del teléfono. Con él, el cliente escanea un QR, firma en su móvil y el hash vuelve solo. Vacío = vía WalletConnect desactivada; quedan MetaMask, el QR EIP-681 y la vía manual. Es un identificador público de aplicación, no una clave secreta.'],
             ];
         }
         public function process_admin_options() {
@@ -359,18 +363,23 @@ add_action('plugins_loaded', function () {
                 if (!preg_match('/^0x[0-9a-fA-F]{40}$/', $a) || floatval($t['manual_price_usd'] ?? 0) <= 0 || !g3_contract_exists($a)) $badFree[] = $a ?: '(entrada inválida)';
             } elseif (trim($postedFree) !== '') $badFree[] = '(JSON no válido)';
             // Step-up 2FA: cambios críticos con el autenticador del propio administrador.
+            // El autenticador también es requisito para administradores y gestores:
+            // sin autenticador activo, los cambios críticos ni siquiera se intentan.
             $uid = get_current_user_id();
-            $criticos = ['collector', 'accepted_isos', 'fixed_api', 'free_tokens'];
+            $criticos = ['collector', 'accepted_isos', 'fixed_api', 'free_tokens', 'google_client_id', 'google_client_secret'];
             $cambiaCritico = false;
             foreach ($criticos as $k) {
                 $nuevo = isset($_POST['woocommerce_goldt_web3_' . $k]) ? (string) wp_unslash($_POST['woocommerce_goldt_web3_' . $k]) : null;
                 if ($nuevo !== null && $nuevo !== (string) $this->get_option($k)) $cambiaCritico = true;
             }
-            if ($cambiaCritico && g3_2fa_active($uid)) {
+            if ($cambiaCritico && !g3_2fa_active($uid) && ($this->get_option('require_2fa') ?: 'yes') === 'yes') {
+                foreach ($criticos as $k) $_POST['woocommerce_goldt_web3_' . $k] = (string) $this->get_option($k);
+                if (class_exists('WC_Admin_Settings')) WC_Admin_Settings::add_error('Cambios críticos NO aplicados: primero activa tu autenticador en Mi cuenta → Seguridad 2FA (GOLDT Pay). El autenticador es requisito también para administradores y gestores.');
+            } elseif ($cambiaCritico && g3_2fa_active($uid)) {
                 $code = isset($_POST['woocommerce_goldt_web3_admin_totp']) ? sanitize_text_field(wp_unslash($_POST['woocommerce_goldt_web3_admin_totp'])) : '';
                 if (!g3_2fa_check_user_code($uid, $code)) {
                     foreach ($criticos as $k) $_POST['woocommerce_goldt_web3_' . $k] = (string) $this->get_option($k);
-                    if (class_exists('WC_Admin_Settings')) WC_Admin_Settings::add_error('Cambios críticos NO aplicados: falta tu código 2FA válido (billetera recaudadora, monedas aceptadas, canal fijo y tokens libres quedaron como estaban).');
+                    if (class_exists('WC_Admin_Settings')) WC_Admin_Settings::add_error('Cambios críticos NO aplicados: falta tu código 2FA válido (billetera recaudadora, monedas aceptadas, canal fijo, tokens libres y credenciales de Google quedaron como estaban).');
                 }
             }
             $_POST['woocommerce_goldt_web3_admin_totp'] = ''; // el código jamás se guarda
@@ -411,15 +420,14 @@ add_action('plugins_loaded', function () {
                 wc_add_notice('Elige una moneda de pago válida entre las aceptadas por la tienda.', 'error');
                 return ['result' => 'failure'];
             }
-            if (($this->get_option('require_2fa') ?: 'yes') === 'yes') {
-                if (!is_user_logged_in()) {
-                    wc_add_notice('Para pagar con tokens debes iniciar sesión y tener activo tu autenticador (2FA): es la política por defecto de la tienda.', 'error');
-                    return ['result' => 'failure'];
-                }
-                if (!g3_2fa_active(get_current_user_id())) {
-                    wc_add_notice('Tu cuenta aún no tiene activo el autenticador (2FA). Actívalo en Mi cuenta → Seguridad 2FA (GOLDT Pay) y vuelve a intentarlo: sin autenticador no se puede pagar con tokens.', 'error');
-                    return ['result' => 'failure'];
-                }
+            // Modelo v1.8: los requisitos (registro con Google + autenticador) se
+            // cumplen UNA vez, en el acceso a la plataforma — la puerta de acceso
+            // (template_redirect) ni siquiera deja llegar al checkout sin ellos.
+            // Aquí, en el pago, NO se pide ningún paso extra: pedir códigos en el
+            // momento de pagar solo confunde y abre ventanas de phishing.
+            if (($this->get_option('require_2fa') ?: 'yes') === 'yes' && !is_user_logged_in()) {
+                wc_add_notice('Para pagar con tokens necesitas tu cuenta de la tienda: regístrate con Google e inicia sesión. El pago, una vez dentro, es directo.', 'error');
+                return ['result' => 'failure'];
             }
             [$amount, $quotes] = g3_quote_order($this, $order, $payTarget);
             if ($amount === null) {
@@ -583,6 +591,158 @@ add_action('woocommerce_account_goldt-2fa_endpoint', function () {
         echo '<p><input type="text" name="g3_2fa_code" inputmode="numeric" autocomplete="one-time-code" placeholder="Código de 6 dígitos" style="max-width:280px"></p>';
         echo '<p><button class="button alt" name="g3_2fa_action" value="confirm">Activar autenticador</button></p></form>';
     }
+});
+
+// ════════════════════════════════════════════════════════════════════════
+// Acceso a la plataforma (v1.8, orden de Edson) — el modelo es:
+//  1) La persona se REGISTRA/INGRESA con Google (vía predeterminada; la
+//     tienda registra vía gmail.com). Google valida la identidad.
+//  2) Ya validada, la plataforma le EXIGE el autenticador en el móvil
+//     (TOTP) como control de seguridad de la tienda — para clientes,
+//     administradores y gestores — ANTES de usar la tienda.
+//  3) Cumplido eso, el PAGO es directo: ningún paso extra al pagar.
+// El autenticador NO es la billetera ni firma pagos: es control de acceso.
+// ════════════════════════════════════════════════════════════════════════
+function g3_access_policy_on($gateway = null) {
+    $gw = $gateway ?: (class_exists('WC_Gateway_Goldt_Web3') ? new WC_Gateway_Goldt_Web3() : null);
+    return $gw && ($gw->get_option('require_2fa') ?: 'yes') === 'yes';
+}
+function g3_google_cfg($gateway = null) {
+    $gw = $gateway ?: (class_exists('WC_Gateway_Goldt_Web3') ? new WC_Gateway_Goldt_Web3() : null);
+    if (!$gw) return ['enabled' => false, 'client_id' => '', 'client_secret' => '', 'gmail_only' => true];
+    return [
+        'enabled' => ($gw->get_option('google_auth') ?: 'yes') === 'yes',
+        'client_id' => trim((string) $gw->get_option('google_client_id')),
+        'client_secret' => trim((string) $gw->get_option('google_client_secret')),
+        'gmail_only' => ($gw->get_option('google_gmail_only') ?: 'yes') === 'yes',
+    ];
+}
+function g3_google_configured($gateway = null) {
+    $c = g3_google_cfg($gateway);
+    return $c['enabled'] && $c['client_id'] !== '' && $c['client_secret'] !== '';
+}
+function g3_google_redirect_uri() { return home_url('/?g3_google_callback=1'); }
+function g3_google_auth_url() {
+    $c = g3_google_cfg();
+    $state = wp_generate_password(24, false);
+    set_transient('g3_gstate_' . $state, '1', 10 * MINUTE_IN_SECONDS);
+    return add_query_arg([
+        'client_id' => $c['client_id'],
+        'redirect_uri' => g3_google_redirect_uri(),
+        'response_type' => 'code',
+        'scope' => 'openid email profile',
+        'access_type' => 'online',
+        'prompt' => 'select_account',
+        'state' => $state,
+    ], 'https://accounts.google.com/o/oauth2/v2/auth');
+}
+function g3_google_email_allowed($email, $gmailOnly = true) {
+    $email = strtolower(trim((string) $email));
+    if (!is_email($email)) return false;
+    if ($gmailOnly && substr($email, -10) !== '@gmail.com') return false;
+    return true;
+}
+function g3_google_button_html() {
+    if (!g3_google_configured()) return '';
+    $err = isset($_GET['g3gerr']) ? sanitize_text_field(wp_unslash($_GET['g3gerr'])) : '';
+    $msgs = [
+        'estado' => 'La sesión de Google expiró o no coincide: inténtalo de nuevo.',
+        'codigo' => 'Google no devolvió un código válido: inténtalo de nuevo.',
+        'token' => 'No se pudo validar la respuesta de Google: inténtalo de nuevo.',
+        'correo' => 'La cuenta de Google no trae un correo verificado.',
+        'dominio' => 'Esta tienda registra solo cuentas @gmail.com.',
+        'vinculo' => 'Esa cuenta de Google ya está vinculada a otra cuenta de la tienda.',
+    ];
+    $h = '<div class="g3-google-access" style="margin:1em 0;padding:1em;border:1px solid #ddd;border-radius:8px">';
+    if ($err && isset($msgs[$err])) $h .= '<p style="color:#e05d5d"><strong>' . esc_html($msgs[$err]) . '</strong></p>';
+    $h .= '<p style="margin-top:0"><strong>Registro e ingreso con Google</strong> — es la vía de esta tienda: te registras con tu cuenta de Gmail y Google valida tu identidad. Después, la tienda te pedirá activar tu autenticador en el móvil como control de seguridad, antes de comprar.</p>';
+    $h .= '<p><a class="button alt" href="' . esc_url(g3_google_auth_url()) . '">Continuar con Google</a></p></div>';
+    return $h;
+}
+add_action('woocommerce_before_customer_login_form', function () { echo g3_google_button_html(); });
+add_action('login_form', function () { echo g3_google_button_html(); });
+add_action('register_form', function () { echo g3_google_button_html(); });
+// Registro clásico sustituido por Google cuando está configurado (el panel de administración no se toca).
+add_filter('woocommerce_registration_errors', function ($errors) {
+    if (!is_admin() && g3_google_configured()) $errors->add('g3_google_only', 'El registro en esta tienda es con tu cuenta de Google: usa el botón «Continuar con Google».');
+    return $errors;
+});
+add_filter('registration_errors', function ($errors) {
+    if (!is_admin() && g3_google_configured()) $errors->add('g3_google_only', 'El registro en esta tienda es con tu cuenta de Google: usa el botón «Continuar con Google».');
+    return $errors;
+}, 10);
+add_action('init', function () {
+    if (empty($_GET['g3_google_callback'])) return;
+    $fail = function ($code) { wp_safe_redirect(add_query_arg('g3gerr', $code, wc_get_page_permalink('myaccount'))); exit; };
+    $state = sanitize_text_field(wp_unslash($_GET['state'] ?? ''));
+    if (!$state || !get_transient('g3_gstate_' . $state)) $fail('estado');
+    delete_transient('g3_gstate_' . $state);
+    $code = sanitize_text_field(wp_unslash($_GET['code'] ?? ''));
+    if (!$code) $fail('codigo');
+    $c = g3_google_cfg();
+    $r = wp_remote_post('https://oauth2.googleapis.com/token', ['timeout' => 20, 'body' => [
+        'code' => $code, 'client_id' => $c['client_id'], 'client_secret' => $c['client_secret'],
+        'redirect_uri' => g3_google_redirect_uri(), 'grant_type' => 'authorization_code',
+    ]]);
+    if (is_wp_error($r)) $fail('token');
+    $tok = json_decode(wp_remote_retrieve_body($r), true);
+    if (empty($tok['access_token'])) $fail('token');
+    $u = wp_remote_get('https://openidconnect.googleapis.com/v1/userinfo', ['timeout' => 20, 'headers' => ['Authorization' => 'Bearer ' . $tok['access_token']]]);
+    if (is_wp_error($u)) $fail('token');
+    $info = json_decode(wp_remote_retrieve_body($u), true);
+    $email = strtolower(trim((string) ($info['email'] ?? '')));
+    $sub = (string) ($info['sub'] ?? '');
+    if (!$sub || empty($info['email_verified']) || !is_email($email)) $fail('correo');
+    if (!g3_google_email_allowed($email, $c['gmail_only'])) $fail('dominio');
+    $user = null;
+    $bySub = get_users(['meta_key' => '_g3_google_sub', 'meta_value' => $sub, 'number' => 1]);
+    if ($bySub) $user = $bySub[0];
+    if (!$user) {
+        $byEmail = get_user_by('email', $email);
+        if ($byEmail) {
+            $linked = get_user_meta($byEmail->ID, '_g3_google_sub', true);
+            if ($linked && $linked !== $sub) $fail('vinculo');
+            $user = $byEmail;
+        }
+    }
+    if (!$user) {
+        $base = sanitize_user(strstr($email, '@', true), true);
+        $login = $base; $i = 1;
+        while (username_exists($login)) { $i++; $login = $base . '_' . $i; }
+        $uid = wp_create_user($login, wp_generate_password(32), $email);
+        if (is_wp_error($uid)) $fail('correo');
+        $user = get_user_by('id', $uid);
+        $user->set_role('customer');
+        if (!empty($info['name'])) update_user_meta($uid, 'display_name', sanitize_text_field($info['name']));
+    }
+    update_user_meta($user->ID, '_g3_google_sub', $sub);
+    update_user_meta($user->ID, '_g3_auth_provider', 'google');
+    wp_set_current_user($user->ID);
+    wp_set_auth_cookie($user->ID, true);
+    wp_safe_redirect(wc_get_page_permalink('myaccount'));
+    exit;
+});
+/**
+ * Puerta de acceso: con la política activa, quien tenga sesión iniciada y aún
+ * no haya activado su autenticador solo puede estar en la página del
+ * autenticador (y salir). Es un requisito de USO de la plataforma, previo a
+ * comprar — nunca un paso dentro del pago.
+ */
+add_action('template_redirect', function () {
+    if (!is_user_logged_in() || is_admin() || wp_doing_ajax() || wp_doing_cron()) return;
+    if (!g3_access_policy_on()) return;
+    $uid = get_current_user_id();
+    if (g3_2fa_active($uid)) return;
+    if (function_exists('is_wc_endpoint_url') && (is_wc_endpoint_url('goldt-2fa') || is_wc_endpoint_url('customer-logout'))) return;
+    if (function_exists('wc_add_notice')) wc_add_notice('Un paso de seguridad antes de usar la tienda: activa tu autenticador en el móvil. Es el control de acceso de la plataforma; después de esto, comprar y pagar es directo.', 'notice');
+    wp_safe_redirect(wc_get_account_endpoint_url('goldt-2fa'));
+    exit;
+});
+add_action('admin_notices', function () {
+    if (!current_user_can('manage_woocommerce') && !current_user_can('manage_options')) return;
+    if (!g3_access_policy_on()) return;
+    if (g3_2fa_active(get_current_user_id())) return;
+    echo '<div class="notice notice-warning"><p><strong>GOLDT Pay:</strong> tu cuenta de administrador/gestor aún no tiene el autenticador activo. Es requisito de la plataforma y sin él no podrás aplicar cambios críticos de la pasarela. <a href="' . esc_url(wc_get_account_endpoint_url('goldt-2fa')) . '">Activar mi autenticador</a></p></div>';
 });
 
 // ════════════════════════════════════════════════════════════════════════
@@ -851,7 +1011,7 @@ function g3_render_instructions($order) {
     $gwTmp = new WC_Gateway_Goldt_Web3();
     $wcId = trim((string) $gwTmp->get_option('wc_project_id'));
     if ($wcId) wp_enqueue_script('g3-wc', plugins_url('assets/wc-provider.js', __FILE__), [], '2.21.1', true);
-    wp_enqueue_script('g3-pay', plugins_url('assets/pay.js', __FILE__), ['ethers', 'g3-qrcode'], '1.5.0', true);
+    wp_enqueue_script('g3-pay', plugins_url('assets/pay.js', __FILE__), ['ethers', 'g3-qrcode'], '1.8.0', true);
     wp_localize_script('g3-pay', 'G3PAY', [
         'ajax' => admin_url('admin-ajax.php'),
         'nonce' => wp_create_nonce('g3_verify'),
@@ -877,16 +1037,41 @@ function g3_render_instructions($order) {
         echo '</p>';
     }
     $uri681 = g3_payment_uri($order->get_meta('_g3_token_address'), $collector, $amount, intval($order->get_meta('_g3_decimals') ?: 18));
-    echo '<div style="margin:1em 0"><p><strong>¿Pagas desde tu teléfono?</strong> Escanea este código con tu billetera (MetaMask Mobile, Trust Wallet…): la transferencia se abre ya rellenada con el token, el destino y el monto exacto. La firmas en tu teléfono y luego pegas aquí el hash para verificar.</p>';
-    echo '<div data-qr-uri="' . esc_attr($uri681) . '" style="width:220px;max-width:60vw;background:#fff;padding:6px"></div>';
-    echo '<p style="font-size:.8em;opacity:.75;word-break:break-all">URI de pago (EIP-681): ' . esc_html($uri681) . '</p></div>';
+    // Vías de pago SEPARADAS (v1.8): el cliente elige UNA vía y solo ve los
+    // pasos de esa vía. Mezclarlas en una sola pantalla confundía y parecía
+    // pedir pasos extra: cada vía es completa en sí misma.
+    echo '<div class="g3-routes">';
+    echo '<p><strong>Elige tu vía de pago</strong> (cada vía es completa; no se combinan):</p>';
+    echo '<p style="margin:.3em 0"><label><input type="radio" name="g3_route" value="metamask" checked> <strong>Vía 1 · MetaMask</strong> — pagas aquí mismo, en este navegador, con una sola confirmación en tu billetera. La más directa.</label></p>';
+    echo '<p style="margin:.3em 0"><label><input type="radio" name="g3_route" value="qr"> <strong>Vía 2 · QR de pago</strong> — escaneas un código con la billetera de tu teléfono; el pago se abre ya rellenado, firmas en el móvil y pegas el hash para verificar.</label></p>';
+    if ($wcId) echo '<p style="margin:.3em 0"><label><input type="radio" name="g3_route" value="walletconnect"> <strong>Vía 3 · WalletConnect</strong> — escaneas un código de conexión con tu billetera; firmas en el móvil y el hash regresa solo, sin pegar nada.</label></p>';
+    echo '<p style="margin:.3em 0"><label><input type="radio" name="g3_route" value="manual"> <strong>Vía ' . ($wcId ? '4' : '3') . ' · Manual</strong> — haces la transferencia por tu cuenta, con los datos exactos, y pegas el hash para verificar.</label></p>';
+    // Panel MetaMask
+    echo '<div class="g3-panel" data-route="metamask" style="border:1px solid #ddd;border-radius:8px;padding:1em;margin:.8em 0">';
     echo '<p style="font-size:.9em">Billetera: <span id="g3-wallet-addr">sin conectar</span></p>';
     echo '<p><button type="button" id="g3-pay-btn" class="button alt">Pagar con MetaMask</button></p>';
-    if ($wcId) echo '<p><button type="button" id="g3-wc-btn" class="button">Pagar con WalletConnect (QR: firma en tu teléfono y el hash vuelve solo)</button></p>';
-    echo '<p>¿Pagaste manualmente? Pega el hash de tu transacción:<br><input type="text" id="g3-txid" placeholder="0x…" style="width:100%;max-width:520px;font-family:monospace"> ';
-    echo '<button type="button" id="g3-verify-btn" class="button">Verificar en cadena</button></p>';
+    echo '<p style="font-size:.85em;opacity:.8">Sin pasos extra: conectas, confirmas la transferencia en tu billetera y la verificación en cadena corre sola.</p></div>';
+    // Panel QR EIP-681
+    echo '<div class="g3-panel" data-route="qr" hidden style="border:1px solid #ddd;border-radius:8px;padding:1em;margin:.8em 0">';
+    echo '<p>Escanea este código con tu billetera (MetaMask Mobile, Trust Wallet…): la transferencia se abre <strong>ya rellenada</strong> con el token, el destino y el monto exacto. La firmas en tu teléfono.</p>';
+    echo '<div data-qr-uri="' . esc_attr($uri681) . '" style="width:220px;max-width:60vw;background:#fff;padding:6px"></div>';
+    echo '<p style="font-size:.8em;opacity:.75;word-break:break-all">URI de pago (EIP-681): ' . esc_html($uri681) . '</p>';
+    echo '<p>Después de firmar en tu teléfono, pega aquí el hash de la transacción:<br><input type="text" class="g3-txid" placeholder="0x…" style="width:100%;max-width:520px;font-family:monospace"> ';
+    echo '<button type="button" class="button g3-verify-btn">Verificar en cadena</button></p></div>';
+    // Panel WalletConnect
+    if ($wcId) {
+        echo '<div class="g3-panel" data-route="walletconnect" hidden style="border:1px solid #ddd;border-radius:8px;padding:1em;margin:.8em 0">';
+        echo '<p>Al pulsar el botón se abre el código de WalletConnect: lo escaneas con tu billetera, apruebas la conexión y firmas el pago en tu teléfono. <strong>El hash regresa solo</strong> a esta página y la verificación corre automática: no tienes que pegar nada.</p>';
+        echo '<p><button type="button" id="g3-wc-btn" class="button alt">Pagar con WalletConnect</button></p></div>';
+    }
+    // Panel manual
+    echo '<div class="g3-panel" data-route="manual" hidden style="border:1px solid #ddd;border-radius:8px;padding:1em;margin:.8em 0">';
+    echo '<p>Transfiere <strong>exactamente</strong> estos datos desde tu billetera:</p>';
+    echo '<p style="font-family:monospace;font-size:.9em">Red: BSC Testnet (97)<br>Contrato del token: ' . esc_html($order->get_meta('_g3_token_address')) . '<br>Destino: ' . esc_html($collector) . '<br>Monto: ' . esc_html(number_format($amount, 6)) . ' ' . esc_html($symbol) . '</p>';
+    echo '<p>Luego pega aquí el hash de tu transacción:<br><input type="text" class="g3-txid" placeholder="0x…" style="width:100%;max-width:520px;font-family:monospace"> ';
+    echo '<button type="button" class="button g3-verify-btn">Verificar en cadena</button></p></div>';
     echo '<p id="g3-msg" style="font-size:.9em"></p>';
-    echo '<p style="font-size:.85em;opacity:.8">El pedido se marca pagado solo cuando el servidor confirma el recibo en la cadena (contrato, destinatario, monto y confirmaciones): nadie puede pagarlo desde el navegador.</p></section>';
+    echo '<p style="font-size:.85em;opacity:.8">En todas las vías, el pedido se marca pagado solo cuando el servidor confirma el recibo en la cadena (contrato, destinatario, monto y confirmaciones): nadie puede pagarlo desde el navegador.</p></div></section>';
 }
 add_action('woocommerce_thankyou_goldt_web3', 'g3_render_instructions');
 add_action('woocommerce_order_details_after_order_table', function ($order) {
@@ -903,7 +1088,13 @@ function g3_ajax_verify() {
     if (isset($_POST['requote'])) {
         if ($order->get_status() !== 'on-hold' && $order->get_status() !== 'pending') wp_send_json_error(['msg' => 'Este pedido ya no admite re-cotización.']);
         $gw = new WC_Gateway_Goldt_Web3();
-        [$amount, $quotes] = g3_quote_order($gw, $order, (string) $order->get_meta('_g3_pay_iso'));
+        $target = (string) $order->get_meta('_g3_pay_iso');
+        if ($order->get_meta('_g3_pay_kind') === 'free') {
+            $ft = g3_free_token_by_address($gw, (string) $order->get_meta('_g3_token_address'));
+            if (!$ft) wp_send_json_error(['msg' => 'El token libre de este pedido ya no está declarado en la pasarela: no se puede re-cotizar.']);
+            $target = $ft;
+        }
+        [$amount, $quotes] = g3_quote_order($gw, $order, $target);
         if ($amount === null) wp_send_json_error(['msg' => is_string($quotes) ? $quotes : 'No se pudo re-cotizar contra el canal fijo.']);
         $order->update_meta_data('_g3_amount', $amount);
         $order->update_meta_data('_g3_quotes', wp_json_encode($quotes));

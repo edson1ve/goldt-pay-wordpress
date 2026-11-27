@@ -1,9 +1,24 @@
-// Pago MetaMask + verificación en cadena — Pasarela Web3 GOLDT (piloto testnet)
+// Pago por vías separadas + verificación en cadena — Pasarela Web3 GOLDT (piloto testnet)
 (function () {
   var msg = document.getElementById('g3-msg');
   var payBtn = document.getElementById('g3-pay-btn');
-  var verifyBtn = document.getElementById('g3-verify-btn');
   function say(t, ok) { if (msg) { msg.textContent = t; msg.style.color = ok === true ? '#2fbf8f' : (ok === false ? '#e05d5d' : ''); } }
+
+  // Vías separadas: solo se ve el panel de la vía elegida.
+  var routeRadios = document.querySelectorAll('input[name="g3_route"]');
+  function showRoute(name) {
+    document.querySelectorAll('.g3-panel').forEach(function (p) { p.hidden = p.getAttribute('data-route') !== name; });
+  }
+  routeRadios.forEach(function (r) { r.addEventListener('change', function () { showRoute(r.value); say(''); }); });
+  if (routeRadios.length) showRoute(document.querySelector('input[name="g3_route"]:checked').value);
+
+  function txidInputs() { return document.querySelectorAll('.g3-txid'); }
+  function currentTxid() {
+    var v = '';
+    txidInputs().forEach(function (i) { if (i.value.trim()) v = i.value.trim(); });
+    return v;
+  }
+  function setTxid(hash) { txidInputs().forEach(function (i) { i.value = hash; }); }
 
   // EIP-6963: preferir la billetera que el usuario anuncia (Web3 primero, Fase E)
   var announcedProviders = [];
@@ -27,7 +42,7 @@
     var amount = ethers.parseUnits(String(G3PAY.amount), Number(G3PAY.decimals));
     say('Confirma la transferencia en tu billetera…');
     var tx = await token.transfer(G3PAY.collector, amount);
-    var input = document.getElementById('g3-txid'); if (input) input.value = tx.hash;
+    setTxid(tx.hash);
     say('Transacción enviada: ' + tx.hash + ' — esperando confirmación para verificar…');
     await tx.wait(1);
     say('Transacción confirmada en tu billetera. Verificando en el servidor…');
@@ -67,8 +82,8 @@
 
   function verify(extra) {
     var body = new URLSearchParams({ action: 'g3_verify', nonce: G3PAY.nonce, order: G3PAY.order, key: G3PAY.key });
-    var input = document.getElementById('g3-txid');
-    if (input && input.value.trim()) body.set('txid', input.value.trim());
+    var txid = currentTxid();
+    if (txid) body.set('txid', txid);
     if (extra) body.set('requote', '1');
     fetch(G3PAY.ajax, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: body })
       .then(function (r) { return r.json(); })
@@ -86,5 +101,5 @@
       })
       .catch(function () { say('No se pudo contactar con el servidor de verificación.', false); });
   }
-  if (verifyBtn) verifyBtn.addEventListener('click', function () { say('Consultando la cadena…'); verify(false); });
+  document.querySelectorAll('.g3-verify-btn').forEach(function (b) { b.addEventListener('click', function () { say('Consultando la cadena…'); verify(false); }); });
 })();

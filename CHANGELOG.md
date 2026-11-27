@@ -1,5 +1,8 @@
 # Registro de cambios — GOLDT Pay para WordPress
 
+## v1.8.0 — 2026-11-27
+- Modelo de acceso de la plataforma: registro e ingreso con Google (OAuth nativo; por defecto solo @gmail.com; el registro clásico queda sustituido cuando Google está configurado) y autenticador TOTP como requisito previo de uso para clientes, administradores y gestores (sin autenticador, el administrador no puede aplicar cambios críticos). El pago deja de pedir pasos extra: cumplido el acceso, pagar es directo (anti-phishing por simplicidad). Vías de pago separadas en la página del pedido — MetaMask / QR EIP-681 / WalletConnect / manual — cada una completa y sin mezclarse. Aclarado el Project ID de WalletConnect: es de Reown (relay), no de Google. Baterías: v1.8 9/9 y regresión v1.7 9/9.
+
 ## v1.7.0 — 2026-11-27
 - Tokens libres: cualquier tienda declara tokens por contrato (símbolo/decimales leídos de la cadena, existencia verificada al guardar) y los recibe en su propia billetera a su tasa declarada en USD, visible para el cliente. Producto con base en token libre y pivote por USD documentado por tramos. Doctrina de cadena fijada: base BSC; compatibilidad EVM con Ethereum sin diseño para Ethereum (gas); nada de multichain. Batería: 9/9, con regresión ISO_f intacta.
 

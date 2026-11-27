@@ -22,6 +22,14 @@
 4. En cada producto: caja «Moneda base del producto» → elige la moneda en la que está denominado su precio (un ISO_f o uno de tus tokens libres). Sin moneda base, el producto no se puede cobrar por esta pasarela.
 5. Como cliente de prueba: crea una cuenta, activa tu autenticador en **Mi cuenta → Seguridad 2FA (GOLDT Pay)** (escanea el QR con Google Authenticator y guarda los códigos de respaldo), vincula tu billetera en **Mi cuenta → Billetera Web3** si quieres acceder con ella, y haz una compra pagando con MetaMask, WalletConnect o el QR EIP-681 desde tu teléfono.
 
+## Registro con Google (modelo de acceso)
+
+1. En **Google Cloud Console** → APIs y servicios → Credenciales → Crear credenciales → **ID de cliente de OAuth** (tipo «Aplicación web»). En «URI de redirección autorizados» registra exactamente: `https://TU-TIENDA/?g3_google_callback=1`.
+2. Copia el **Client ID** y el **Client Secret** en los ajustes de la pasarela (sección Google). El secreto vive solo en tu servidor.
+3. Con eso configurado, en Mi cuenta aparece «Continuar con Google» y el registro clásico con contraseña queda sustituido para clientes. Por defecto solo se aceptan cuentas **@gmail.com** (puedes relajarlo en el ajuste correspondiente).
+4. Tras registrarse con Google, la tienda lleva a cada persona a activar su **autenticador** (Mi cuenta → Seguridad 2FA) antes de poder comprar: es el control de acceso de la plataforma. Tu cuenta de administrador también debe activarlo: sin autenticador no podrás guardar cambios críticos de la pasarela.
+5. No confundas las claves: el Client ID de Google es para el registro; el **Project ID de WalletConnect** se crea en **cloud.reown.com** (Reown) y es solo para la vía WalletConnect.
+
 ## Actualizaciones
 El plugin consulta las *releases* de este repositorio cada 6 horas y ofrece la actualización en el panel de WordPress como cualquier plugin. No instales copias de otros sitios: el único canal oficial es este repositorio.
 
