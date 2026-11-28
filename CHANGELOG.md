@@ -1,5 +1,31 @@
 # Registro de cambios — GOLDT Pay para WordPress
 
+## v1.8.5 — 2026-11-27
+
+- **Billetera pagadora declarada (método antifraude n.º 2)**: el hash de
+  una transferencia es público y cualquiera puede pegarlo en otro pedido;
+  el origen (`from`) de la transferencia no se puede falsificar. Nuevo
+  ajuste de la pasarela (No usar / Opcional / Obligatoria, por defecto
+  Opcional): el cliente declara su billetera en el checkout y, si el
+  pedido la tiene, la verificación exige que el pago haya salido de ella —
+  otro origen se rechaza como «pagador distinto», queda anotado en el
+  pedido como posible intento de reclamo de hash ajeno, y la página de
+  pago muestra la billetera declarada. Probado en la campaña del Asesor
+  (ciclo 4): el dueño paga y pasa; un impostor con monto, token y destino
+  correctos es rechazado; sin declaración, la compatibilidad se mantiene.
+
+## v1.8.4 — 2026-11-27
+
+- **Las vías de pago no se desplegaban en temas de bloques (hallazgo de la
+  campaña de pruebas del Asesor)**: WooCommerce impone en temas de bloques
+  sus plantillas `page-checkout` y `order-confirmation`, que no ejecutan
+  los hooks clásicos — la confirmación mostraba un mensaje genérico y el
+  cliente nunca veía las vías MetaMask / QR / WalletConnect / manual. Con
+  la pasarela instalada, esas dos plantillas se retiran del registro (por
+  slug) y manda el flujo clásico; un aviso en el administrador lo explica.
+- La función de instrucciones acepta el ID del pedido además del objeto
+  (el hook `woocommerce_thankyou_*` entrega el ID).
+
 ## v1.8.3 — 2026-11-27
 - Seguridad (hallazgo VULN-1 de la campaña de pruebas del Asesor, confirmado en vivo): los códigos TOTP ahora son de UN SOLO USO también en la verificación — antes, un mismo código válido podía reutilizarse durante toda su ventana (±30 s) para varios cambios críticos; la verificación registra el último paso temporal aceptado por usuario y rechaza cualquier código de ese paso o anteriores. Los códigos de respaldo ya eran de un solo uso. Sin cambios en el enrolamiento ni en el pago (que sigue sin pedir pasos extra).
 

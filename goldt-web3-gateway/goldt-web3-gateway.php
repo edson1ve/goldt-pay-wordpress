@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Pasarela Web3 GOLDT (piloto testnet)
  * Description: Pasarela de pago WooCommerce abierta, en BSC Testnet: tokens ISO_f mapeados del ecosistema Y tokens libres que cualquier tienda declara por contrato para recibir en su propia billetera (nadie está obligado a adoptar GOLDT/GOLDVE). REGLA DEL CONSTRUCTOR: las conversiones ISO_f se cotizan SOLO en el canal de precios NO VOLÁTIL del Oráculo (matriz fija por ventana UTC de 24 h, cálculo en el Oráculo), nunca en el mercado en vivo; los tokens libres convierten a la tasa en USD que la tienda declara y que se muestra al cliente antes de pagar. Cada producto elige su moneda base (sin moneda por defecto); cada token ISO_f vale 1:1 con su unidad ISO. Verificación de pagos en cadena por RPC. Solo lectura onchain: nunca custodia claves ni firma. CADENA BASE: BSC — se estudia, desarrolla, prueba y despliega para BSC, con compatibilidad EVM/Ethereum a nivel de código; el proyecto NO se diseña para Ethereum por sus costes de gas y la base no es multichain.
- * Version: 1.8.3
+ * Version: 1.8.5
  * Author: Ecosistema GOLDVE
  */
 if (!defined('ABSPATH')) exit;
@@ -295,10 +295,20 @@ function g3_verify_order($order, $txid = null) {
     $blockTs = is_array($block) ? hexdec($block['timestamp']) : 0;
     if ($expires && $blockTs && $blockTs > $expires) return ['cotizacion_vencida', 'El pago llegó después de vencer la cotización.'];
     $topicTo = '0x' . str_pad(substr($collector, 2), 64, '0', STR_PAD_LEFT);
+    $payer = strtolower((string) $order->get_meta('_g3_payer'));
+    $topicPayer = $payer !== '' ? '0x' . str_pad(substr($payer, 2), 64, '0', STR_PAD_LEFT) : '';
     foreach (($receipt['logs'] ?? []) as $log) {
         if (strtolower($log['address']) !== $tokenAddr) continue;
         if (($log['topics'][0] ?? '') !== G3_TRANSFER_TOPIC) continue;
         if (strtolower($log['topics'][2] ?? '') !== $topicTo) continue;
+        // Método antifraude n.º 2: con billetera declarada, el origen de la
+        // transferencia debe ser esa billetera. El hash es público y se
+        // puede «secuestrar» pegándolo en otro pedido; el from, no.
+        if ($topicPayer !== '' && strtolower($log['topics'][1] ?? '') !== $topicPayer) {
+            $order->add_order_note('Verificación rechazada (pagador distinto): la transferencia ' . $txid . ' no salió de la billetera declarada ' . $payer . '. Posible intento de reclamo de un hash ajeno.');
+            $order->save();
+            return ['pagador_distinto', 'La transferencia no salió de la billetera declarada para este pedido (' . $payer . '). Si pagaste desde otra billetera, escribe a la tienda con tu hash.'];
+        }
         $amount = hexdec(substr($log['data'], 2, 64)) / (10 ** $decimals);
         if ($amount < $expected * (1 - $tol) || $amount > $expected * (1 + $tol)) return ['monto_distinto', 'La transferencia es de ' . $amount . ' y el pedido espera ' . $expected . '.'];
         $conf = g3_block_number() - $blockNum + 1;
@@ -335,6 +345,7 @@ add_action('plugins_loaded', function () {
                 'confirmations' => ['title' => 'Confirmaciones requeridas', 'type' => 'number', 'default' => 3],
                 'ttl_minutes' => ['title' => 'TTL de cotización (min)', 'type' => 'number', 'default' => 10],
                 'tolerance' => ['title' => 'Tolerancia de monto (%)', 'type' => 'text', 'default' => '0.5'],
+                'payer_mode' => ['title' => 'Billetera pagadora declarada (antifraude)', 'type' => 'select', 'default' => 'opcional', 'options' => ['no' => 'No usar', 'opcional' => 'Opcional: si el cliente la declara, el pago solo vale si sale de esa billetera', 'obligatoria' => 'Obligatoria: sin billetera declarada no se puede confirmar el pedido'], 'description' => 'Método antifraude n.º 2 (v1.8.5): el hash de una transferencia es público y cualquiera puede pegarlo; en cambio, el origen (from) de la transferencia no se puede falsificar. Si el pedido tiene billetera declarada, la verificación exige que el pago haya salido de ella y rechaza el resto como «pagador distinto».'],
                 'accepted_isos' => ['title' => 'Monedas de pago aceptadas (ISO)', 'type' => 'textarea', 'description' => 'Códigos ISO en JSON que eliges aceptar, p. ej. ["USD","EUR","VES"]. Solo se admiten los ISO_f mapeados del ecosistema; cualquier otro código se descarta. Vacío = ninguna moneda habilitada: no hay moneda por defecto ni obligatoria, la elección es del comerciante.', 'default' => ''],
                 'fixed_api' => ['title' => 'Canal fijo del Oráculo (URL)', 'type' => 'text', 'default' => 'https://oraculo.criptoinversiones.net/api/fixed_rates.php', 'description' => 'Endpoint del canal de precios NO VOLÁTIL (matriz fija por ventana UTC de 24 h). La pasarela cotiza solo contra este canal; nunca contra el mercado en vivo.'],
                 'free_tokens' => ['title' => 'Tokens libres aceptados (JSON)', 'type' => 'textarea', 'default' => '', 'description' => 'Tokens CUALESQUIERA de la cadena que tu tienda acepta y recibe en tu billetera recaudadora, sin obligación de usar el ecosistema GOLDT/GOLDVE. Formato: [{"address":"0x…","manual_price_usd":1.0}] — la tasa en USD la declaras TÚ y se muestra al cliente antes de pagar; symbol y decimals son opcionales (se leen del contrato). Al guardar se verifica que cada contrato exista en la cadena. Vacío = ninguno.'],
@@ -404,6 +415,11 @@ add_action('plugins_loaded', function () {
             }
             echo '</select></label>';
             echo '<p style="font-size:.85em;opacity:.8">El monto exacto se calcula al confirmar el pedido. Los ISO_f cotizan con la matriz del canal fijo no volátil del Oráculo (ventana UTC de 24 h): la tasa no cambia durante el día y no se usa el mercado en vivo. Los tokens libres convierten a la tasa en USD que la tienda declara arriba.</p>';
+            $payerMode = $this->get_option('payer_mode') ?: 'opcional';
+            if ($payerMode !== 'no') {
+                echo '<p><label>Tu billetera pagadora (0x…) ' . ($payerMode === 'obligatoria' ? '<strong>— obligatoria</strong>' : '(opcional, recomendado)') . '<br><input type="text" name="g3_payer" placeholder="0x…" style="width:100%;font-family:monospace" autocomplete="off"></label></p>';
+                echo '<p style="font-size:.85em;opacity:.8">Antifraude: si declaras tu billetera, el pago <strong>solo vale si sale de esa billetera</strong>. El hash de una transferencia es público y cualquiera podría intentar reclamarlo; el origen de la transferencia, en cambio, no se puede falsificar. Paga exactamente desde la dirección que declares aquí.</p>';
+            }
         }
         public function process_payment($order_id) {
             $order = wc_get_order($order_id);
@@ -420,6 +436,19 @@ add_action('plugins_loaded', function () {
                 wc_add_notice('Elige una moneda de pago válida entre las aceptadas por la tienda.', 'error');
                 return ['result' => 'failure'];
             }
+            // Billetera pagadora declarada (método antifraude n.º 2, v1.8.5).
+            $payerMode = $this->get_option('payer_mode') ?: 'opcional';
+            $payer = isset($_POST['g3_payer']) ? strtolower(trim(sanitize_text_field(wp_unslash($_POST['g3_payer'])))) : '';
+            if ($payerMode !== 'no') {
+                if ($payer !== '' && !preg_match('/^0x[0-9a-f]{40}$/', $payer)) {
+                    wc_add_notice('La billetera pagadora declarada no es una dirección válida (0x…). Corríjala o déjela vacía.', 'error');
+                    return ['result' => 'failure'];
+                }
+                if ($payerMode === 'obligatoria' && $payer === '') {
+                    wc_add_notice('Esta tienda exige declarar tu billetera pagadora: el pago solo valdrá si sale de esa billetera.', 'error');
+                    return ['result' => 'failure'];
+                }
+            } else { $payer = ''; }
             // Modelo v1.8: los requisitos (registro con Google + autenticador) se
             // cumplen UNA vez, en el acceso a la plataforma — la puerta de acceso
             // (template_redirect) ni siquiera deja llegar al checkout sin ellos.
@@ -449,7 +478,8 @@ add_action('plugins_loaded', function () {
             $order->update_meta_data('_g3_collector', $this->get_option('collector'));
             $order->update_meta_data('_g3_quote_expires', time() + intval($this->get_option('ttl_minutes') ?: 10) * 60);
             $order->update_meta_data('_g3_from_block', g3_block_number());
-            $order->update_status('on-hold', 'Esperando pago Web3 en ' . $token['symbol'] . ' (cotización del canal fijo).');
+            if ($payer !== '') $order->update_meta_data('_g3_payer', $payer);
+            $order->update_status('on-hold', 'Esperando pago Web3 en ' . $token['symbol'] . ' (cotización del canal fijo).' . ($payer !== '' ? ' Billetera pagadora declarada: ' . $payer . ' — el pago solo vale si sale de ella.' : ''));
             $order->save();
             WC()->cart->empty_cart();
             // A la página de gracias (donde viven las instrucciones de pago), NO a
@@ -552,7 +582,7 @@ add_action('init', function () { add_rewrite_endpoint('goldt-2fa', EP_ROOT | EP_
 // cuando el plugin se actualiza copiando archivos, y la puerta de acceso
 // entra en bucle de redirecciones contra una URL que aún no resuelve.
 add_action('init', function () {
-    if (get_option('g3_plugin_version') !== '1.8.3') { flush_rewrite_rules(false); update_option('g3_plugin_version', '1.8.3'); }
+    if (get_option('g3_plugin_version') !== '1.8.5') { flush_rewrite_rules(false); update_option('g3_plugin_version', '1.8.5'); }
 }, 20);
 // Registrar los endpoints también en la lista propia de WooCommerce: sin
 // esto, is_wc_endpoint_url() no los reconoce (WC usa su lista, no la de WP)
@@ -1025,7 +1055,11 @@ add_action('save_post_product', function ($post_id) {
 
 // Instrucciones de pago en la página del pedido (order-pay y gracias)
 function g3_render_instructions($order) {
-    if ($order->get_payment_method() !== 'goldt_web3') return;
+    // El hook woocommerce_thankyou_<pasarela> pasa el ID del pedido, no el
+    // objeto: sin esta conversión la función moría y las instrucciones de
+    // pago nunca se dibujaban (hallazgo de la campaña del Asesor, 2026-11-27).
+    if (is_numeric($order)) $order = wc_get_order(intval($order));
+    if (!$order || $order->get_payment_method() !== 'goldt_web3') return;
     if ($order->get_status() === 'processing' || $order->get_status() === 'completed') {
         echo '<section><h2>Pago Web3 verificado</h2><p>Transacción: <code>' . esc_html($order->get_meta('_g3_txid')) . '</code></p></section>';
         return;
@@ -1039,7 +1073,7 @@ function g3_render_instructions($order) {
     $gwTmp = new WC_Gateway_Goldt_Web3();
     $wcId = trim((string) $gwTmp->get_option('wc_project_id'));
     if ($wcId) wp_enqueue_script('g3-wc', plugins_url('assets/wc-provider.js', __FILE__), [], '2.21.1', true);
-    wp_enqueue_script('g3-pay', plugins_url('assets/pay.js', __FILE__), ['ethers', 'g3-qrcode'], '1.8.3', true);
+    wp_enqueue_script('g3-pay', plugins_url('assets/pay.js', __FILE__), ['ethers', 'g3-qrcode'], '1.8.4', true);
     wp_localize_script('g3-pay', 'G3PAY', [
         'ajax' => admin_url('admin-ajax.php'),
         'nonce' => wp_create_nonce('g3_verify'),
@@ -1055,6 +1089,8 @@ function g3_render_instructions($order) {
     echo '<section><h2>Paga con ' . esc_html($symbol) . ' (BSC Testnet)</h2>';
     echo '<p>Monto exacto: <strong>' . esc_html(number_format($amount, 6)) . ' ' . esc_html($symbol) . '</strong><br>';
     echo 'Billetera recaudadora: <code>' . esc_html($collector) . '</code><br>';
+    $payerDecl = (string) $order->get_meta('_g3_payer');
+    if ($payerDecl !== '') echo 'Billetera pagadora declarada: <code>' . esc_html($payerDecl) . '</code> — <strong>paga desde esa billetera</strong>: un pago desde otra no se aceptará.<br>';
     echo 'Cotización vigente hasta: <strong>' . esc_html(date_i18n('H:i:s', $expires)) . '</strong></p>';
     $quotes = json_decode((string) $order->get_meta('_g3_quotes'), true);
     if (is_array($quotes) && $quotes) {
@@ -1102,6 +1138,35 @@ function g3_render_instructions($order) {
     echo '<p style="font-size:.85em;opacity:.8">En todas las vías, el pedido se marca pagado solo cuando el servidor confirma el recibo en la cadena (contrato, destinatario, monto y confirmaciones): nadie puede pagarlo desde el navegador.</p></div></section>';
 }
 add_action('woocommerce_thankyou_goldt_web3', 'g3_render_instructions');
+// HALLAZGO-3 (campaña del Asesor, 2026-11-27): en temas de bloques,
+// WooCommerce impone sus plantillas de bloque «page-checkout» y
+// «order-confirmation», que NO ejecutan los hooks clásicos: la página de
+// confirmación mostraba un «Great news!» genérico y las vías de pago de
+// esta pasarela (MetaMask / QR / WalletConnect / manual) no se desplegaban
+// NUNCA para el cliente. La pasarela está construida sobre el flujo
+// clásico ([woocommerce_checkout] y su página de gracias), así que con la
+// pasarela activa esas dos plantillas de bloque se retiran del registro y
+// manda el contenido de la página de la tienda.
+add_filter('get_block_templates', function ($templates) {
+    if (!is_array($templates)) return $templates;
+    // Las plantillas de WooCommerce se registran con el prefijo del tema
+    // activo (p. ej. «tema//page-checkout»): se identifican por su slug.
+    return array_values(array_filter($templates, function ($t) {
+        $slug = is_object($t) ? ($t->slug ?? '') : '';
+        return !in_array($slug, ['page-checkout', 'order-confirmation'], true);
+    }));
+}, 10);
+add_filter('get_block_template', function ($template, $id) {
+    $slug = is_string($id) && strpos($id, '//') !== false ? substr($id, strpos($id, '//') + 2) : $id;
+    if (in_array($slug, ['page-checkout', 'order-confirmation'], true)) return null;
+    return $template;
+}, 10, 2);
+add_action('admin_notices', function () {
+    if (!current_user_can('manage_woocommerce')) return;
+    $tema = wp_get_theme();
+    if (!$tema || !$tema->is_block_theme()) return;
+    echo '<div class="notice notice-info"><p><strong>GOLDT Pay:</strong> este tema es de bloques y WooCommerce impone ahí sus plantillas de bloque de pago y confirmación, que no muestran las vías de pago de la pasarela. Mientras la pasarela esté instalada, esas dos plantillas quedan retiradas y se usa el flujo clásico de WooCommerce (la página de pago con el shortcode <code>[woocommerce_checkout]</code>).</p></div>';
+});
 add_action('woocommerce_order_details_after_order_table', function ($order) {
     if (is_wc_endpoint_url('view-order') || is_checkout_pay_page()) g3_render_instructions($order);
 });
